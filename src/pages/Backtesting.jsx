@@ -114,41 +114,31 @@ function periodLabelFor(key, granularity) {
   return monthLabel(key)
 }
 
-// Groups trades into weekly / monthly / yearly periods (newest first).
-// Inside every period, trades are split PER PAIR so EURUSD and GBPUSD never
-// get merged into the same row. Each pair row has its own trades / TP (wins)
-// / SL (losses) / BE counts, win rate and net pips.
+// Groups trades into weekly / monthly / yearly buckets (newest first)
+// with trades / TP (wins) / SL (losses) / BE counts, win rate and net pips.
+// Pairs are separated by the caller (PeriodBreakdownCard), never mixed here.
 function computePeriodBuckets(trades, granularity) {
-  const periods = new Map()
+  const map = new Map()
   for (const t of trades) {
     const key = periodKeyFor(t.trade_date, granularity)
-    if (!periods.has(key)) periods.set(key, new Map())
-    const pairs = periods.get(key)
-    const pair = t.pair || 'Unknown'
-    if (!pairs.has(pair)) pairs.set(pair, [])
-    pairs.get(pair).push(t)
+    if (!map.has(key)) map.set(key, [])
+    map.get(key).push(t)
   }
-  return [...periods.entries()]
+  return [...map.entries()]
     .sort((a, b) => b[0].localeCompare(a[0]))
-    .map(([key, pairMap]) => ({
-      key,
-      label: periodLabelFor(key, granularity),
-      pairs: [...pairMap.entries()]
-        .sort((a, b) => a[0].localeCompare(b[0]))
-        .map(([pair, list]) => {
-          const tradesCount = list.length
-          const winCount = list.filter((t) => t.result === 'WIN').length
-          const lossCount = list.filter((t) => t.result === 'LOSS').length
-          const beCount = list.filter((t) => t.result === 'BREAK_EVEN').length
-          return {
-            id: `${key}|${pair}`,
-            pair,
-            tradesCount, winCount, lossCount, beCount,
-            winRate: tradesCount ? (winCount / tradesCount) * 100 : 0,
-            pips: computeTotalPips(list),
-          }
-        }),
-    }))
+    .map(([key, list]) => {
+      const tradesCount = list.length
+      const winCount = list.filter((t) => t.result === 'WIN').length
+      const lossCount = list.filter((t) => t.result === 'LOSS').length
+      const beCount = list.filter((t) => t.result === 'BREAK_EVEN').length
+      return {
+        key,
+        label: periodLabelFor(key, granularity),
+        tradesCount, winCount, lossCount, beCount,
+        winRate: tradesCount ? (winCount / tradesCount) * 100 : 0,
+        pips: computeTotalPips(list),
+      }
+    })
 }
 
 // Pip-based performance stats + cumulative pips curve (replaces the
@@ -381,12 +371,57 @@ function TradeResultsDonut({ stats }) {
 
 function PeriodBreakdownCard({ trades }) {
   const [granularity, setGranularity] = useState('monthly')
+  const [pairSel, setPairSel] = useState('all')
+  const [yearSel, setYearSel] = useState('all')
   const [expanded, setExpanded] = useState(null)
-  const buckets = useMemo(() => computePeriodBuckets(trades, granularity), [trades, granularity])
+
+  const pairOptions = useMemo(() => [...new Set(trades.map((t) => t.pair || 'Unknown'))].sort(), [trades])
+  const yearOptions = useMemo(() => [...new Set(trades.map((t) => t.trade_date.slice(0, 4)))].sort().reverse(), [trades])
+
+  // If the chosen pair / year disappears (e.g. page filters changed), fall back to "all".
+  const pairValue = pairSel === 'all' || pairOptions.includes(pairSel) ? pairSel : 'all'
+  const yearValue = yearSel === 'all' || yearOptions.includes(yearSel) ? yearSel : 'all'
+
+  // One group per pair: all of that pair's periods together, never mixed
+  // with another pair. Pairs are listed one after the other.
+  const groups = useMemo(() => {
+    const yearTrades = yearValue === 'all' ? trades : trades.filter((t) => t.trade_date.startsWith(yearValue))
+    const pairsToShow = pairValue === 'all' ? pairOptions : [pairValue]
+    return pairsToShow
+      .map((pair) => {
+        const list = yearTrades.filter((t) => (t.pair || 'Unknown') === pair)
+        if (list.length === 0) return null
+        const wins = list.filter((t) => t.result === 'WIN').length
+        return {
+          pair,
+          total: list.length,
+          winRate: (wins / list.length) * 100,
+          pips: computeTotalPips(list),
+          buckets: computePeriodBuckets(list, granularity),
+        }
+      })
+      .filter(Boolean)
+  }, [trades, pairValue, yearValue, pairOptions, granularity])
 
   return (
     <Card>
       <h3 className="mb-4 text-[18px] font-semibold text-text-primary">Period Breakdown</h3>
+
+      <div className="mb-3 grid grid-cols-2 gap-3">
+        <Select
+          label="Pair"
+          value={pairValue}
+          onChange={(e) => { setPairSel(e.target.value); setExpanded(null) }}
+          options={[{ value: 'all', label: 'All Pairs' }, ...pairOptions.map((p) => ({ value: p, label: p }))]}
+        />
+        <Select
+          label="Year"
+          value={yearValue}
+          onChange={(e) => { setYearSel(e.target.value); setExpanded(null) }}
+          options={[{ value: 'all', label: 'All Years' }, ...yearOptions.map((y) => ({ value: y, label: y }))]}
+        />
+      </div>
+
       <div className="mb-4 flex items-center gap-1 rounded-lg bg-surface p-1">
         {['weekly', 'monthly', 'yearly'].map((g) => (
           <button
@@ -401,26 +436,38 @@ function PeriodBreakdownCard({ trades }) {
           </button>
         ))}
       </div>
-      {buckets.length === 0 ? (
+
+      {groups.length === 0 ? (
         <p className="py-6 text-center text-sm text-text-muted">No data yet.</p>
       ) : (
-        <div className="flex max-h-[440px] flex-col gap-4 overflow-y-auto pr-1">
-          {buckets.map((period) => (
-            <div key={period.key} className="shrink-0">
-              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-muted">{period.label}</p>
+        <div className="flex max-h-[520px] flex-col gap-5 overflow-y-auto pr-1">
+          {groups.map((g) => (
+            <div key={g.pair} className="shrink-0">
+              <div className="mb-2 flex items-center justify-between gap-2 border-b border-border pb-2">
+                <span className="text-sm font-bold text-text-primary">{g.pair}</span>
+                <span className="flex items-center gap-3 text-xs text-text-muted">
+                  <span>{g.total} trades</span>
+                  <span className="tabular-nums">{g.winRate.toFixed(1)}%</span>
+                  <span className={`tabular-nums font-semibold ${g.pips >= 0 ? 'text-success' : 'text-danger'}`}>
+                    {g.pips >= 0 ? '+' : ''}{g.pips.toFixed(1)} pips
+                  </span>
+                </span>
+              </div>
+
               <div className="flex flex-col gap-2">
-                {period.pairs.map((b) => {
-                  const isOpen = expanded === b.id
+                {g.buckets.map((b) => {
+                  const id = `${g.pair}|${b.key}`
+                  const isOpen = expanded === id
                   return (
-                    <div key={b.id} className="overflow-hidden rounded-xl border border-border">
+                    <div key={id} className="overflow-hidden rounded-xl border border-border">
                       <button
                         type="button"
-                        onClick={() => setExpanded(isOpen ? null : b.id)}
+                        onClick={() => setExpanded(isOpen ? null : id)}
                         className="flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-surface"
                       >
                         <div className="min-w-0 flex-1">
                           <div className="mb-1.5 flex items-center justify-between gap-2 text-sm">
-                            <span className="truncate font-semibold text-text-primary">{b.pair}</span>
+                            <span className="truncate font-medium text-text-primary">{b.label}</span>
                             <span className="shrink-0 text-xs text-text-muted">{b.tradesCount} trades</span>
                           </div>
                           <div className="flex items-center gap-2">
