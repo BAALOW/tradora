@@ -114,30 +114,41 @@ function periodLabelFor(key, granularity) {
   return monthLabel(key)
 }
 
-// Groups trades into weekly / monthly / yearly buckets (newest first)
-// with trades / TP (wins) / SL (losses) / BE counts and net pips.
+// Groups trades into weekly / monthly / yearly periods (newest first).
+// Inside every period, trades are split PER PAIR so EURUSD and GBPUSD never
+// get merged into the same row. Each pair row has its own trades / TP (wins)
+// / SL (losses) / BE counts, win rate and net pips.
 function computePeriodBuckets(trades, granularity) {
-  const map = new Map()
+  const periods = new Map()
   for (const t of trades) {
     const key = periodKeyFor(t.trade_date, granularity)
-    if (!map.has(key)) map.set(key, [])
-    map.get(key).push(t)
+    if (!periods.has(key)) periods.set(key, new Map())
+    const pairs = periods.get(key)
+    const pair = t.pair || 'Unknown'
+    if (!pairs.has(pair)) pairs.set(pair, [])
+    pairs.get(pair).push(t)
   }
-  return [...map.entries()]
+  return [...periods.entries()]
     .sort((a, b) => b[0].localeCompare(a[0]))
-    .map(([key, list]) => {
-      const tradesCount = list.length
-      const winCount = list.filter((t) => t.result === 'WIN').length
-      const lossCount = list.filter((t) => t.result === 'LOSS').length
-      const beCount = list.filter((t) => t.result === 'BREAK_EVEN').length
-      const winRate = tradesCount ? (winCount / tradesCount) * 100 : 0
-      return {
-        key,
-        label: periodLabelFor(key, granularity),
-        tradesCount, winCount, lossCount, beCount, winRate,
-        pips: computeTotalPips(list),
-      }
-    })
+    .map(([key, pairMap]) => ({
+      key,
+      label: periodLabelFor(key, granularity),
+      pairs: [...pairMap.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([pair, list]) => {
+          const tradesCount = list.length
+          const winCount = list.filter((t) => t.result === 'WIN').length
+          const lossCount = list.filter((t) => t.result === 'LOSS').length
+          const beCount = list.filter((t) => t.result === 'BREAK_EVEN').length
+          return {
+            id: `${key}|${pair}`,
+            pair,
+            tradesCount, winCount, lossCount, beCount,
+            winRate: tradesCount ? (winCount / tradesCount) * 100 : 0,
+            pips: computeTotalPips(list),
+          }
+        }),
+    }))
 }
 
 // Pip-based performance stats + cumulative pips curve (replaces the
@@ -393,57 +404,64 @@ function PeriodBreakdownCard({ trades }) {
       {buckets.length === 0 ? (
         <p className="py-6 text-center text-sm text-text-muted">No data yet.</p>
       ) : (
-        <div className="flex max-h-[440px] flex-col gap-2 overflow-y-auto pr-1">
-          {buckets.map((b) => {
-            const isOpen = expanded === b.key
-            return (
-              <div key={b.key} className="shrink-0 overflow-hidden rounded-xl border border-border">
-                <button
-                  type="button"
-                  onClick={() => setExpanded(isOpen ? null : b.key)}
-                  className="flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-surface"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="mb-1.5 flex items-center justify-between gap-2 text-sm">
-                      <span className="truncate font-medium text-text-primary">{b.label}</span>
-                      <span className="shrink-0 text-xs text-text-muted">{b.tradesCount} trades</span>
+        <div className="flex max-h-[440px] flex-col gap-4 overflow-y-auto pr-1">
+          {buckets.map((period) => (
+            <div key={period.key} className="shrink-0">
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-text-muted">{period.label}</p>
+              <div className="flex flex-col gap-2">
+                {period.pairs.map((b) => {
+                  const isOpen = expanded === b.id
+                  return (
+                    <div key={b.id} className="overflow-hidden rounded-xl border border-border">
+                      <button
+                        type="button"
+                        onClick={() => setExpanded(isOpen ? null : b.id)}
+                        className="flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-surface"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="mb-1.5 flex items-center justify-between gap-2 text-sm">
+                            <span className="truncate font-semibold text-text-primary">{b.pair}</span>
+                            <span className="shrink-0 text-xs text-text-muted">{b.tradesCount} trades</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <ProgressBar value={b.winRate} tone={b.winRate >= 50 ? 'success' : 'warning'} className="flex-1" />
+                            <span className="tabular-nums w-12 text-right text-xs font-semibold text-text-secondary">{b.winRate.toFixed(1)}%</span>
+                          </div>
+                        </div>
+                        <ChevronDown className={`h-4 w-4 shrink-0 text-text-muted transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+                      </button>
+                      {isOpen && (
+                        <div className="grid grid-cols-5 gap-2 border-t border-border bg-surface/60 px-3 py-3">
+                          <div className="text-center">
+                            <p className="text-[11px] text-text-muted">Trades</p>
+                            <p className="tabular-nums text-sm font-bold text-text-primary">{b.tradesCount}</p>
+                          </div>
+                          <div className="text-center">
+                            <p className="text-[11px] text-text-muted">TP</p>
+                            <p className="tabular-nums text-sm font-bold text-success">{b.winCount}</p>
+                          </div>
+                          <div className="text-center">
+                            <p className="text-[11px] text-text-muted">SL</p>
+                            <p className="tabular-nums text-sm font-bold text-danger">{b.lossCount}</p>
+                          </div>
+                          <div className="text-center">
+                            <p className="text-[11px] text-text-muted">BE</p>
+                            <p className="tabular-nums text-sm font-bold text-text-secondary">{b.beCount}</p>
+                          </div>
+                          <div className="text-center">
+                            <p className="text-[11px] text-text-muted">Pips</p>
+                            <p className={`tabular-nums text-sm font-bold ${b.pips >= 0 ? 'text-success' : 'text-danger'}`}>
+                              {b.pips >= 0 ? '+' : ''}{b.pips.toFixed(1)}
+                            </p>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div className="flex items-center gap-2">
-                      <ProgressBar value={b.winRate} tone={b.winRate >= 50 ? 'success' : 'warning'} className="flex-1" />
-                      <span className="tabular-nums w-12 text-right text-xs font-semibold text-text-secondary">{b.winRate.toFixed(1)}%</span>
-                    </div>
-                  </div>
-                  <ChevronDown className={`h-4 w-4 shrink-0 text-text-muted transition-transform ${isOpen ? 'rotate-180' : ''}`} />
-                </button>
-                {isOpen && (
-                  <div className="grid grid-cols-5 gap-2 border-t border-border bg-surface/60 px-3 py-3">
-                    <div className="text-center">
-                      <p className="text-[11px] text-text-muted">Trades</p>
-                      <p className="tabular-nums text-sm font-bold text-text-primary">{b.tradesCount}</p>
-                    </div>
-                    <div className="text-center">
-                      <p className="text-[11px] text-text-muted">TP</p>
-                      <p className="tabular-nums text-sm font-bold text-success">{b.winCount}</p>
-                    </div>
-                    <div className="text-center">
-                      <p className="text-[11px] text-text-muted">SL</p>
-                      <p className="tabular-nums text-sm font-bold text-danger">{b.lossCount}</p>
-                    </div>
-                    <div className="text-center">
-                      <p className="text-[11px] text-text-muted">BE</p>
-                      <p className="tabular-nums text-sm font-bold text-text-secondary">{b.beCount}</p>
-                    </div>
-                    <div className="text-center">
-                      <p className="text-[11px] text-text-muted">Pips</p>
-                      <p className={`tabular-nums text-sm font-bold ${b.pips >= 0 ? 'text-success' : 'text-danger'}`}>
-                        {b.pips >= 0 ? '+' : ''}{b.pips.toFixed(1)}
-                      </p>
-                    </div>
-                  </div>
-                )}
+                  )
+                })}
               </div>
-            )
-          })}
+            </div>
+          ))}
         </div>
       )}
     </Card>
