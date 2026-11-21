@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
 import {
-  Activity, AlertCircle, BarChart3, CalendarCheck, CalendarDays, Check, CheckCircle2,
+  Activity, AlertCircle, BarChart3, BookOpen, CalendarCheck, CalendarDays, Check, CheckCircle2,
   ChevronDown, ChevronLeft, ChevronRight, Clock, Coffee, Dumbbell, Flag, Flame, GraduationCap,
-  History, Link2, ListChecks, Moon, Plus, Star, Target, Timer, Trash2, TrendingUp, Video, X, Zap,
+  History, Link2, ListChecks, Moon, Pen, Plus, Star, Target, Timer, Trash2, TrendingUp, Video, X, Zap,
 } from 'lucide-react'
 import Sidebar from '../components/layout/Sidebar'
 import Topbar from '../components/layout/Topbar'
@@ -21,6 +21,16 @@ import { fetchWorshipDays } from '../services/worshipService'
 const routineImgs = import.meta.glob('../assets/[Rr]outine.*', { eager: true, import: 'default' })
 const ROUTINE_IMG = Object.values(routineImgs)[0]
 
+/* ---------- Tafsiir Quran icon: book + pen ---------- */
+function TafsirIcon({ className = '' }) {
+  return (
+    <span className={`relative inline-flex ${className}`}>
+      <BookOpen className="h-full w-full" strokeWidth={1.8} />
+      <Pen className="absolute -bottom-1 -right-1.5 h-[62%] w-[62%] fill-white" strokeWidth={2.4} />
+    </span>
+  )
+}
+
 /* ---------- constants ---------- */
 const ARABIC = { fontFamily: "'Amiri','Noto Naskh Arabic',serif" }
 const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0]
@@ -30,6 +40,7 @@ const TRADES_PER_HOUR = 5
 const btNeeded = (hours) => Math.ceil(Number(hours) * TRADES_PER_HOUR)
 const CATS = {
   worship: { label: 'Worship', Icon: Moon, chip: 'bg-indigo-50 text-indigo-600', circle: 'bg-indigo-50 text-indigo-600' },
+  tafsir: { label: 'Tafsiir Quran', Icon: TafsirIcon, chip: 'bg-teal-50 text-teal-600', circle: 'bg-teal-50 text-teal-600' },
   fitness: { label: 'Fitness', Icon: Dumbbell, chip: 'bg-blue-50 text-blue-600', circle: 'bg-blue-50 text-blue-600' },
   personal: { label: 'Personal', Icon: Coffee, chip: 'bg-amber-50 text-amber-600', circle: 'bg-amber-50 text-amber-600' },
   backtesting: { label: 'Backtesting', Icon: History, chip: 'bg-violet-50 text-violet-600', circle: 'bg-violet-50 text-violet-600' },
@@ -92,6 +103,7 @@ const isSched = (t, key) =>
 
 /* ---------- quick add parser ---------- */
 const CAT_WORDS = [
+  ['tafsir', /\b(tafsiir|tafsir|tafseer)\b/i],
   ['backtesting', /backtest/i],
   ['worship', /\b(prayer|salah|salat|fajr|dhuhr|asr|maghrib|isha|quran|dua|adhkar|dhikr|tasbih|istighfar|worship)\b/i],
   ['fitness', /\b(gym|workout|football|run|running|exercise|walk|train|training|swim)\b/i],
@@ -304,7 +316,7 @@ function MonthModal({ label, total, byTask, byDay, onClose }) {
   )
 }
 
-function TaskModal({ initial, defaultDate, videos, onSave, onDelete, onClose }) {
+function TaskModal({ initial, defaultDate, videos, saving = false, onSave, onDelete, onClose }) {
   const [f, setF] = useState({
     ...initial,
     mode: initial.only_date ? 'once' : 'repeat',
@@ -316,7 +328,8 @@ function TaskModal({ initial, defaultDate, videos, onSave, onDelete, onClose }) 
   })
   const [err, setErr] = useState('')
   const hasVideo = f.category === 'learning' && !!f.video_id
-  const once = f.mode === 'once' || hasVideo
+  // A learning video task can now be one-day OR repeat on chosen days.
+  const once = f.mode === 'once'
   const showWorship = f.category === 'worship'
   const showVideo = f.category === 'learning'
   const showBacktest = f.category === 'backtesting'
@@ -335,6 +348,7 @@ function TaskModal({ initial, defaultDate, videos, onSave, onDelete, onClose }) 
     setF((p) => ({ ...p, video_id: id, title: id && v && !p.title.trim() ? `Watch: ${v.title}` : p.title }))
   }
   const submit = () => {
+    if (saving) return
     if (!f.title.trim()) return setErr('Write a task name.')
     if (f.end_time <= f.start_time) return setErr('End time must be after start time.')
     if (once && !f.date) return setErr('Pick a date.')
@@ -392,9 +406,13 @@ function TaskModal({ initial, defaultDate, videos, onSave, onDelete, onClose }) 
               </select>
               {f.video_id && (
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">Minutes to watch</label>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Minutes to watch {once ? '' : 'each day'}</label>
                   <input type="number" min="1" className={input} value={f.video_minutes} onChange={(e) => setF({ ...f, video_minutes: e.target.value })} />
-                  <p className="mt-1 text-[11px] text-slate-500">Done automatically when you watch this many minutes in Learning Hub after creating the task. It is a one-day task.</p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {once
+                      ? 'Done automatically when you watch this many minutes in Learning Hub after creating the task.'
+                      : 'Pick the days below. Each planned day adds this many minutes to the plan: day 1 = 1x, day 2 = 2x, and so on. A day turns Done when your total watched minutes (since creating the task) reach its share.'}
+                  </p>
                 </div>
               )}
               {videos.length === 0 && <p className="text-[11px] text-slate-500">No videos yet. Add one in Learning Hub first.</p>}
@@ -411,19 +429,17 @@ function TaskModal({ initial, defaultDate, videos, onSave, onDelete, onClose }) 
             </div>
           )}
 
-          {!hasVideo && (
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-slate-600">When</label>
-              <div className="flex gap-1.5">
-                {[['repeat', 'Repeat on days'], ['once', 'Only on a date']].map(([k, l]) => (
-                  <button
-                    key={k} type="button" onClick={() => setF({ ...f, mode: k })}
-                    className={`flex-1 rounded-lg border py-1.5 text-xs font-medium ${f.mode === k ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-500'}`}
-                  >{l}</button>
-                ))}
-              </div>
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-slate-600">When</label>
+            <div className="flex gap-1.5">
+              {[['repeat', 'Repeat on days'], ['once', 'Only on a date']].map(([k, l]) => (
+                <button
+                  key={k} type="button" onClick={() => setF({ ...f, mode: k })}
+                  className={`flex-1 rounded-lg border py-1.5 text-xs font-medium ${f.mode === k ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-500'}`}
+                >{l}</button>
+              ))}
             </div>
-          )}
+          </div>
 
           {once ? (
             <div>
@@ -467,7 +483,7 @@ function TaskModal({ initial, defaultDate, videos, onSave, onDelete, onClose }) 
           ) : <span />}
           <div className="flex gap-2">
             <button onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-[13px] font-medium text-slate-600 hover:bg-slate-50">Cancel</button>
-            <button onClick={submit} className="rounded-lg bg-blue-600 px-4 py-2 text-[13px] font-medium text-white hover:bg-blue-700">Save</button>
+            <button onClick={submit} disabled={saving} className="rounded-lg bg-blue-600 px-4 py-2 text-[13px] font-medium text-white hover:bg-blue-700 disabled:opacity-60">{saving ? 'Saving...' : 'Save'}</button>
           </div>
         </div>
       </div>
@@ -475,11 +491,13 @@ function TaskModal({ initial, defaultDate, videos, onSave, onDelete, onClose }) 
   )
 }
 
-function GoalModal({ initial, weekLabel, videos = [], onSave, onDelete, onClose }) {
+function GoalModal({ initial, weekLabel, videos = [], saving = false, onSave, onDelete, onClose }) {
   const [f, setF] = useState(initial)
   const [err, setErr] = useState('')
   const isWeek = f.kind === 'week'
+  const isLearning = isWeek && f.link_type === 'learning'
   const submit = () => {
+    if (saving) return
     if (!f.title.trim()) return setErr('Write a goal name.')
     if (!(Number(f.target_value) > 0)) return setErr('Target must be more than 0.')
     if (isWeek && f.link_type === 'learning' && !f.link_video_id) return setErr('Choose a video to track.')
@@ -489,6 +507,12 @@ function GoalModal({ initial, weekLabel, videos = [], onSave, onDelete, onClose 
       link_type: isWeek ? (f.link_type || null) : null,
       current_value: Number(f.current_value) || 0, target_value: Number(f.target_value),
     })
+  }
+  // Picking a video pre-fills the target with the video length (in minutes).
+  const pickVideo = (id) => {
+    const v = videos.find((x) => x.id === id)
+    const mins = v ? Math.ceil((Number(v.duration_seconds) || 0) / 60) : 0
+    setF((p) => ({ ...p, link_video_id: id, target_value: mins > 0 ? mins : p.target_value }))
   }
   const input = 'w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500'
   const p = goalPct({ current_value: f.current_value, target_value: f.target_value })
@@ -530,12 +554,18 @@ function GoalModal({ initial, weekLabel, videos = [], onSave, onDelete, onClose 
                 <option value="learning">Learning video (minutes watched)</option>
               </select>
               {f.link_type === 'learning' && (
-                <select className={input} value={f.link_video_id || ''} onChange={(e) => setF({ ...f, link_video_id: e.target.value })}>
+                <select className={input} value={f.link_video_id || ''} onChange={(e) => pickVideo(e.target.value)}>
                   <option value="">Choose a video</option>
                   {videos.map((v) => <option key={v.id} value={v.id}>{v.title}</option>)}
                 </select>
               )}
-              {f.link_type && <p className="text-[11px] text-slate-500">Target = {f.link_type === 'backtest' ? 'trades' : 'minutes'} for the week. "Current" updates by itself.</p>}
+              {f.link_type && (
+                <p className="text-[11px] text-slate-500">
+                  {f.link_type === 'backtest'
+                    ? 'Target = trades for the week. "Current" updates by itself.'
+                    : 'Target = MINUTES you must watch (the video length is filled in for you). Only minutes watched after you save this goal are counted.'}
+                </p>
+              )}
             </div>
           )}
           <div className="grid grid-cols-3 gap-3">
@@ -544,7 +574,7 @@ function GoalModal({ initial, weekLabel, videos = [], onSave, onDelete, onClose 
               <input type="number" className={`${input} ${isWeek && f.link_type ? 'bg-slate-50 text-slate-400' : ''}`} disabled={isWeek && !!f.link_type} value={f.current_value} onChange={(e) => setF({ ...f, current_value: e.target.value })} />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Target</label>
+              <label className="mb-1 block text-xs font-medium text-slate-600">{isLearning ? 'Target (min)' : 'Target'}</label>
               <input type="number" className={input} value={f.target_value} onChange={(e) => setF({ ...f, target_value: e.target.value })} />
             </div>
             <div>
@@ -566,7 +596,7 @@ function GoalModal({ initial, weekLabel, videos = [], onSave, onDelete, onClose 
           ) : <span />}
           <div className="flex gap-2">
             <button onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-[13px] font-medium text-slate-600 hover:bg-slate-50">Cancel</button>
-            <button onClick={submit} className="rounded-lg bg-blue-600 px-4 py-2 text-[13px] font-medium text-white hover:bg-blue-700">Save</button>
+            <button onClick={submit} disabled={saving} className="rounded-lg bg-blue-600 px-4 py-2 text-[13px] font-medium text-white hover:bg-blue-700 disabled:opacity-60">{saving ? 'Saving...' : 'Save'}</button>
           </div>
         </div>
       </div>
@@ -604,6 +634,11 @@ export default function DailyRoutine() {
   const [showAllGoals, setShowAllGoals] = useState(false)
   const [quick, setQuick] = useState('')
   const [quickOpen, setQuickOpen] = useState(false)
+
+  // Save locks: one click that fires twice can never create two tasks / goals.
+  const lockRef = useRef({ task: false, goal: false, worship: false })
+  const [savingTask, setSavingTask] = useState(false)
+  const [savingGoal, setSavingGoal] = useState(false)
 
   const vy = viewMonth.getFullYear()
   const vm = viewMonth.getMonth()
@@ -654,6 +689,21 @@ export default function DailyRoutine() {
     return () => window.removeEventListener('focus', onFocus)
   }, [user, loadLearning])
 
+  // Always read the CURRENT watch progress straight from the database before
+  // a video task / goal is saved, so its starting point (baseline) is exact
+  // and never an old or empty value.
+  const freshProgress = async () => {
+    try {
+      const p = await fetchLearningProgress(user.id)
+      const map = Object.fromEntries(p.map((r) => [r.video_id, Number(r.watched_seconds) || 0]))
+      setVprog(map)
+      return map
+    } catch (e) {
+      console.error(e)
+      return vprog
+    }
+  }
+
   /* ----- load logs and worship days ----- */
   const loadDays = useCallback(() => {
     if (!user) return () => {}
@@ -690,6 +740,20 @@ export default function DailyRoutine() {
   /* ----- derived helpers ----- */
   const scheduledOn = (key) => tasks.filter((t) => isSched(t, key))
   const watchedMin = (t) => Math.max(0, Math.floor(((vprog[t.video_id] || 0) - (t.video_baseline_seconds || 0)) / 60))
+  // Minutes that must be watched in total for `key` to be Done.
+  // One-day task: just video_minutes. Repeating task: video_minutes x (number of
+  // planned days from the start up to and including `key`).
+  const videoNeed = (t, key) => {
+    const per = t.video_minutes || 1
+    if (t.only_date) return per
+    let count = 0
+    const end = fromKey(key)
+    const begin = t.start_date ? fromKey(t.start_date) : end
+    for (let d = begin; d <= end && count < 1000; d = addDays(d, 1)) {
+      if (isSched(t, toKey(d))) count++
+    }
+    return Math.max(1, count) * per
+  }
   const statusOf = (t, key) => {
     if (t.worship_key) {
       const c = worship[key]
@@ -700,7 +764,7 @@ export default function DailyRoutine() {
       return (c[t.worship_key] || 0) >= (WTARGET[t.worship_key] || 1) ? 'done' : null
     }
     if (t.video_id) {
-      return watchedMin(t) >= (t.video_minutes || 1) ? 'done' : null
+      return watchedMin(t) >= videoNeed(t, key) ? 'done' : null
     }
     if (t.bt_hours) {
       return (shots[key] || 0) >= btNeeded(t.bt_hours) ? 'done' : null
@@ -781,12 +845,17 @@ export default function DailyRoutine() {
     ...over,
   })
   const saveTask = async (f) => {
+    if (lockRef.current.task) return // already saving: ignore the extra click
+    lockRef.current.task = true
+    setSavingTask(true)
     try {
       const orig = f.id ? tasks.find((t) => t.id === f.id) : null
       const videoId = f.video_id || null
-      const baseline = videoId
-        ? (orig && orig.video_id === videoId ? (orig.video_baseline_seconds || 0) : (vprog[videoId] || 0))
-        : 0
+      let baseline = 0
+      if (videoId) {
+        if (orig && orig.video_id === videoId) baseline = orig.video_baseline_seconds || 0
+        else baseline = (await freshProgress())[videoId] || 0
+      }
       const patch = {
         title: f.title, category: f.category, start_time: f.start_time, end_time: f.end_time,
         days: f.days, is_habit: f.is_habit, is_priority: f.is_priority, only_date: f.only_date,
@@ -805,7 +874,7 @@ export default function DailyRoutine() {
           start_date: f.only_date || todayKey,
           sort_order: tasks.length,
         })
-        setTasks((p) => [...p, norm(row)])
+        setTasks((p) => (p.some((t) => t.id === row.id) ? p : [...p, norm(row)]))
       }
       if (f.only_date) {
         const d = fromKey(f.only_date)
@@ -817,7 +886,10 @@ export default function DailyRoutine() {
       setError('')
     } catch (e) {
       console.error(e)
-      setError('Could not save the task. Did you run the new SQL (bt_hours, video_id, video_minutes, video_baseline_seconds)?')
+      setError('Could not save the task. Did you run the new SQL (bt_hours, video_id, video_minutes, video_baseline_seconds)? If you just added Tafsiir Quran, the category column may need to allow the new value "tafsir".')
+    } finally {
+      lockRef.current.task = false
+      setSavingTask(false)
     }
   }
   const removeTask = async (f) => {
@@ -835,7 +907,7 @@ export default function DailyRoutine() {
   /* ----- quick add (search + recent) ----- */
   const parsed = useMemo(() => parseQuick(quick, selectedDate), [quick, selectedDate])
   const submitQuick = async () => {
-    if (!parsed) return
+    if (!parsed || lockRef.current.task) return
     setQuickOpen(false)
     if (!parsed.start) {
       setTaskModal(newTask({
@@ -872,6 +944,7 @@ export default function DailyRoutine() {
   }, [tasks, selectedDate, quick])
 
   const addRecent = async (t) => {
+    if (lockRef.current.task) return
     setQuickOpen(false)
     setQuick('')
     await saveTask({
@@ -887,6 +960,8 @@ export default function DailyRoutine() {
   /* ----- one "Daily Worship" task (auto Done at 10/10) ----- */
   const hasDailyWorship = tasks.some((t) => t.worship_key === WORSHIP_ALL)
   const addDailyWorship = async () => {
+    if (lockRef.current.worship || hasDailyWorship) return
+    lockRef.current.worship = true
     try {
       const row = await addTask(user.id, {
         title: 'Daily Worship', category: 'worship', start_time: '21:00', end_time: '22:00',
@@ -894,56 +969,67 @@ export default function DailyRoutine() {
         worship_key: WORSHIP_ALL, video_id: null, video_minutes: null, video_baseline_seconds: 0,
         start_date: todayKey, sort_order: tasks.length,
       })
-      setTasks((p) => [...p, norm(row)])
+      setTasks((p) => (p.some((t) => t.id === row.id) ? p : [...p, norm(row)]))
       setError('')
     } catch (e) {
       console.error(e)
       setError('Could not add the Daily Worship task.')
+    } finally {
+      lockRef.current.worship = false
     }
   }
 
   /* ----- goals CRUD ----- */
   const weekKey = toKey(weekStart)
 
+  // Learning goal = minutes watched since the goal was saved (one decimal),
+  // measured in seconds so a few seconds never look like 100%.
   const goalCur = (g) => {
     if (g.link_type === 'backtest') {
       return Array.from({ length: 7 }, (_, i) => shots[toKey(addDays(fromKey(g.week_start), i))] || 0).reduce((a, b) => a + b, 0)
     }
     if (g.link_type === 'learning' && g.link_video_id) {
-      return Math.max(0, Math.floor(((vprog[g.link_video_id] || 0) - (g.link_baseline_seconds || 0)) / 60))
+      const secs = Math.max(0, (vprog[g.link_video_id] || 0) - (g.link_baseline_seconds || 0))
+      return Math.round((secs / 60) * 10) / 10
     }
     return Number(g.current_value) || 0
   }
   const goalView = (g) => ({ ...g, current_value: goalCur(g) })
 
   const saveGoal = async (f) => {
+    if (lockRef.current.goal) return // already saving: ignore the extra click
+    lockRef.current.goal = true
+    setSavingGoal(true)
     try {
       const prevGoal = f.id ? goals.find((x) => x.id === f.id) : null
+      let baseline = 0
+      if (f.kind === 'week' && f.link_type === 'learning' && f.link_video_id) {
+        if (prevGoal && f.link_video_id === prevGoal.link_video_id) baseline = f.link_baseline_seconds || 0
+        else baseline = (await freshProgress())[f.link_video_id] || 0
+      }
       const patch = {
         title: f.title, subtitle: f.subtitle, kind: f.kind, plan: f.plan,
         current_value: f.current_value, target_value: f.target_value, unit: f.unit || '',
         week_start: f.kind === 'week' ? (f.week_start || weekKey) : null,
         link_type: f.kind === 'week' ? (f.link_type || null) : null,
         link_video_id: f.kind === 'week' && f.link_type === 'learning' ? (f.link_video_id || null) : null,
-        link_baseline_seconds:
-          f.kind === 'week' && f.link_type === 'learning' && f.link_video_id
-            ? (prevGoal && f.link_video_id === prevGoal.link_video_id
-                ? (f.link_baseline_seconds || 0)
-                : (vprog[f.link_video_id] || 0))
-            : 0,
+        link_baseline_seconds: baseline,
       }
       if (f.id) {
         await updateGoal(f.id, patch)
         setGoals((p) => p.map((g) => (g.id === f.id ? { ...g, ...patch } : g)))
       } else {
         const row = await addGoal(user.id, { ...patch, sort_order: goals.length })
-        setGoals((p) => [...p, row])
+        setGoals((p) => (p.some((g) => g.id === row.id) ? p : [...p, row]))
       }
       setGoalModal(null)
       setError('')
     } catch (e) {
       console.error(e)
       setError('Could not save the goal. Did you run the new SQL (week_start, plan, link_type, link_video_id)?')
+    } finally {
+      lockRef.current.goal = false
+      setSavingGoal(false)
     }
   }
   const removeGoal = async (f) => {
@@ -960,6 +1046,7 @@ export default function DailyRoutine() {
 
   /* ----- starter ----- */
   const loadStarter = async () => {
+    if (seeding) return
     setSeeding(true)
     try {
       await seedStarter(user.id, todayKey, toKey(mondayOf(new Date())))
@@ -1281,15 +1368,15 @@ export default function DailyRoutine() {
                           placeholder="Quick add or search recent: gym 8am-10am"
                           className="min-w-0 flex-1 bg-transparent py-1 text-[12.5px] outline-none"
                         />
-                        <button type="submit" disabled={!parsed} className="rounded-lg bg-blue-600 px-3 py-1 text-[11.5px] font-medium text-white disabled:opacity-40">Add</button>
+                        <button type="submit" disabled={!parsed || savingTask} className="rounded-lg bg-blue-600 px-3 py-1 text-[11.5px] font-medium text-white disabled:opacity-40">Add</button>
                       </form>
 
                       {quickOpen && (
                         <div className="absolute left-0 right-0 top-full z-30 mt-1.5 max-h-[320px] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
                           {parsed && (
                             <button
-                              type="button" onClick={submitQuick}
-                              className="flex w-full items-center gap-2 rounded-lg bg-blue-50 px-2.5 py-2 text-left hover:bg-blue-100"
+                              type="button" onClick={submitQuick} disabled={savingTask}
+                              className="flex w-full items-center gap-2 rounded-lg bg-blue-50 px-2.5 py-2 text-left hover:bg-blue-100 disabled:opacity-60"
                             >
                               <Plus className="h-4 w-4 shrink-0 text-blue-600" />
                               <span className="min-w-0 flex-1">
@@ -1308,8 +1395,8 @@ export default function DailyRoutine() {
                             const cat = CATS[t.category] || CATS.other
                             return (
                               <button
-                                key={t.id} type="button" onClick={() => addRecent(t)}
-                                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-slate-50"
+                                key={t.id} type="button" onClick={() => addRecent(t)} disabled={savingTask}
+                                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-slate-50 disabled:opacity-60"
                               >
                                 <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${cat.circle}`}><cat.Icon className="h-4 w-4" /></span>
                                 <span className="min-w-0 flex-1">
@@ -1360,6 +1447,7 @@ export default function DailyRoutine() {
                       const state = taskState(t, selectedDate)
                       const done = state === 'done'
                       const locked = isFuture || isAuto(t)
+                      const need = t.video_id ? videoNeed(t, selectedDate) : 0
                       return (
                         <div key={t.id} className="group flex items-center gap-2.5 rounded-xl px-1.5 py-2 hover:bg-slate-50">
                           <button
@@ -1377,7 +1465,7 @@ export default function DailyRoutine() {
                             <p className="text-[11px] text-slate-500">
                               {range12(t)}{t.only_date ? ' · one-time' : ''}
                               {t.worship_key === WORSHIP_ALL ? ' · needs Worship 10/10' : ''}
-                              {t.video_id ? ` · ${Math.min(watchedMin(t), t.video_minutes || 0)}/${t.video_minutes} min watched` : ''}
+                              {t.video_id ? ` · ${Math.min(watchedMin(t), need)}/${need} min watched` : ''}
                               {t.bt_hours ? ` · ${Math.min(shots[selectedDate] || 0, btNeeded(t.bt_hours))}/${btNeeded(t.bt_hours)} trades` : ''}
                             </p>
                           </button>
@@ -1690,6 +1778,9 @@ export default function DailyRoutine() {
                         <p className="truncate text-[10.5px] text-slate-500">
                           {g.plan ? g.plan : `${goalCur(g)}/${g.target_value} ${g.unit}`}
                         </p>
+                        {g.link_type === 'learning' && g.plan && (
+                          <p className="text-[10px] text-slate-400">{goalCur(g)}/{g.target_value} {g.unit} watched</p>
+                        )}
                         <div className="mt-1 h-1.5 rounded-full bg-slate-100"><div className="h-1.5 rounded-full transition-all duration-700" style={{ width: `${p}%`, background: g.color }} /></div>
                       </button>
                     )
@@ -1701,8 +1792,8 @@ export default function DailyRoutine() {
         </main>
       </div>
 
-      {taskModal && <TaskModal initial={taskModal} defaultDate={selectedDate} videos={videos} onSave={saveTask} onDelete={removeTask} onClose={() => setTaskModal(null)} />}
-      {goalModal && <GoalModal initial={goalModal} weekLabel={weekLabel} videos={videos} onSave={saveGoal} onDelete={removeGoal} onClose={() => setGoalModal(null)} />}
+      {taskModal && <TaskModal initial={taskModal} defaultDate={selectedDate} videos={videos} saving={savingTask} onSave={saveTask} onDelete={removeTask} onClose={() => setTaskModal(null)} />}
+      {goalModal && <GoalModal initial={goalModal} weekLabel={weekLabel} videos={videos} saving={savingGoal} onSave={saveGoal} onDelete={removeGoal} onClose={() => setGoalModal(null)} />}
       {monthModal && <MonthModal label={monthLabel} total={monthB.total} byTask={monthByTask} byDay={monthByDay} onClose={() => setMonthModal(false)} />}
     </div>
   )
