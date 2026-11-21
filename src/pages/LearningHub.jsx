@@ -3,7 +3,8 @@ import {
   Search, Youtube, Play, CheckCircle2, Clock3, Flame, Video, BookOpen,
   Target, Plus, ChevronDown, ChevronRight, MoreVertical, StickyNote,
   Sparkles, LoaderCircle, X, ExternalLink, Heart, RefreshCw,
-  Pencil, Trash2, CalendarClock,
+  Pencil, Trash2, CalendarClock, Bold, Italic, Underline, List, ListOrdered,
+  Highlighter, Eraser,
 } from 'lucide-react'
 import Sidebar from '../components/layout/Sidebar'
 import Topbar from '../components/layout/Topbar'
@@ -19,9 +20,14 @@ const SORTS = [
   { value: 'progress', label: 'Progress' },
 ]
 const TEXT_COLOR_SWATCHES = ['#1F2937', '#DC2626', '#2563EB', '#16A34A', '#D97706', '#7C3AED']
+const HIGHLIGHT_SWATCHES = ['#FEF08A', '#BBF7D0', '#BFDBFE', '#FBCFE8', '#FED7AA']
+const DEFAULT_BLOCK_COLOR = '#1F2937'
+const DEFAULT_BLOCK_BG = '#FFFFFF'
 
 const emptyVideoForm = { title: '', youtube_url: '', channel: '', category: '', duration_hours: '0', duration_minutes: '30', level: 'Beginner', thumbnail_url: '', description: '', deadline_date: '' }
-const emptyNoteBlock = () => ({ type: 'paragraph', text: '' })
+const uid = () => Math.random().toString(36).slice(2, 10)
+// Every block has its own id (stable React key), its own text color and its own background.
+const emptyNoteBlock = (type = 'paragraph') => ({ id: uid(), type, text: '', color: '', bg: '' })
 
 /* ---------------- Network helpers (retry + timeout + cache) ---------------- */
 
@@ -102,6 +108,8 @@ const getYoutubeId = (url = '') => {
   const match = url.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/))([\w-]{11})/)
   return match?.[1] || ''
 }
+// Same video = same YouTube id (or same lowercase url when no id can be read).
+const videoKey = (url = '') => getYoutubeId(url) || String(url).trim().toLowerCase()
 const thumbnailFor = (video) => video.thumbnail_url || (getYoutubeId(video.youtube_url) ? `https://img.youtube.com/vi/${getYoutubeId(video.youtube_url)}/hqdefault.jpg` : '')
 const fileToDataUrl = (file) => new Promise((resolve, reject) => {
   const reader = new FileReader()
@@ -193,9 +201,9 @@ function Panel({ children, className = '' }) {
 function ProgressLine({ value, color = 'bg-blue-600' }) {
   return <div className="h-1.5 overflow-hidden rounded-full bg-blue-100"><div className={`h-full rounded-full ${color} transition-all`} style={{ width: `${Math.min(100, Math.max(0, value || 0))}%` }} /></div>
 }
-function Modal({ title, onClose, children }) {
+function Modal({ title, onClose, children, wide = false }) {
   return <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/40 p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-    <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+    <div className={`max-h-[90vh] w-full ${wide ? 'max-w-2xl' : 'max-w-lg'} overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl`}>
       <div className="mb-4 flex items-center justify-between"><h2 className="text-base font-bold text-slate-900">{title}</h2><button onClick={onClose} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label="Close"><X size={18} /></button></div>
       {children}
     </div>
@@ -208,13 +216,13 @@ function ImageLightbox({ src, onClose }) {
   </div>
 }
 
-// A single rich-text paragraph block. Hydrates its HTML once on mount
-// (so edit mode shows existing content + any saved colors/lists) and
-// then lets the browser own the DOM while typing — re-feeding state
-// back into dangerouslySetInnerHTML on every keystroke would reset the
-// caret position, so onInput only reports the latest HTML upward for
-// saving, it never writes back into the element itself.
-function RichParagraphBlock({ html, onChange }) {
+// A single rich-text block (paragraph OR subtitle). Hydrates its HTML once
+// on mount (so edit mode shows existing content + any saved formatting) and
+// then lets the browser own the DOM while typing — re-feeding state back
+// into the element on every keystroke would reset the caret position, so
+// onInput only reports the latest HTML upward for saving.
+// `data-rich-editor` lets the toolbar remember the last selection.
+function RichBlock({ html, onChange, placeholder = '', className = '', style, singleLine = false }) {
   const ref = useRef(null)
   const hydrated = useRef(false)
   useEffect(() => {
@@ -226,12 +234,20 @@ function RichParagraphBlock({ html, onChange }) {
   return (
     <div
       ref={ref}
+      data-rich-editor="true"
+      data-placeholder={placeholder}
       contentEditable
       suppressContentEditableWarning
+      onKeyDown={singleLine ? (e) => { if (e.key === 'Enter') e.preventDefault() } : undefined}
       onInput={(e) => onChange(e.currentTarget.innerHTML)}
-      className="min-h-[2.25rem] flex-1 bg-transparent text-sm leading-6 outline-none [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5"
+      style={style}
+      className={`min-h-[2rem] w-full bg-transparent outline-none empty:before:pointer-events-none empty:before:text-slate-400 empty:before:content-[attr(data-placeholder)] [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5 ${className}`}
     />
   )
+}
+
+function ToolbarButton({ onClick, title, children, active = false }) {
+  return <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={onClick} title={title} aria-label={title} className={`flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 ${active ? 'bg-slate-100' : ''}`}>{children}</button>
 }
 
 export default function LearningHub() {
@@ -267,12 +283,17 @@ export default function LearningHub() {
   const [videoForm, setVideoForm] = useState(emptyVideoForm)
   const [fetchingMeta, setFetchingMeta] = useState(false)
   const [metaFetched, setMetaFetched] = useState(false)
+  // Submit locks — stop a double click / double Enter from saving twice.
+  const [savingVideo, setSavingVideo] = useState(false)
+  const [savingNote, setSavingNote] = useState(false)
+  const [savingGoal, setSavingGoal] = useState(false)
+  const savingLock = useRef({ video: false, note: false, goal: false })
 
   // Rich note editor state
   const [editingNoteId, setEditingNoteId] = useState(null)
   const [noteTitleText, setNoteTitleText] = useState('')
   const [noteTitleColor, setNoteTitleColor] = useState('#111827')
-  const [noteBlocks, setNoteBlocks] = useState([emptyNoteBlock()])
+  const [noteBlocks, setNoteBlocks] = useState(() => [emptyNoteBlock()])
   const [noteTextColor, setNoteTextColor] = useState('#1F2937')
   const [noteBgColor, setNoteBgColor] = useState('#FFFFFF')
   const [noteImages, setNoteImages] = useState([])
@@ -300,6 +321,9 @@ export default function LearningHub() {
   const viewingNoteIdRef = useRef(null)
   // Images already fetched for a note (by note id) — reopening is instant.
   const noteImagesCache = useRef({})
+  // Last text selection inside a note editor block (so toolbar buttons and
+  // color pickers still apply to it after the editor loses focus).
+  const savedRange = useRef(null)
 
   // Auth user id without a network round-trip every time.
   const getUserId = useCallback(async () => {
@@ -360,6 +384,19 @@ export default function LearningHub() {
     window.addEventListener('online', onOnline)
     return () => window.removeEventListener('online', onOnline)
   }, [loadData])
+
+  // Remember the last selection made inside any note editor block.
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const sel = window.getSelection()
+      if (!sel || sel.rangeCount === 0) return
+      const node = sel.anchorNode
+      const el = node && (node.nodeType === 1 ? node : node.parentElement)
+      if (el && el.closest && el.closest('[data-rich-editor]')) savedRange.current = sel.getRangeAt(0).cloneRange()
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => document.removeEventListener('selectionchange', onSelectionChange)
+  }, [])
 
   // Only the user's own videos — no hardcoded demo/seed content.
   const progressByVideo = useMemo(() => Object.fromEntries(progressRows.map((row) => [row.video_id, row])), [progressRows])
@@ -520,12 +557,17 @@ export default function LearningHub() {
 
   const openNoteModal = async (context, existingNote = null) => {
     setNoteModal(context)
+    savedRange.current = null
     if (existingNote) {
       editingNoteIdRef.current = existingNote.id
       setEditingNoteId(existingNote.id)
       setNoteTitleText(existingNote.note_title || '')
       setNoteTitleColor(existingNote.title_color || '#111827')
-      setNoteBlocks(Array.isArray(existingNote.blocks) && existingNote.blocks.length ? existingNote.blocks : [emptyNoteBlock()])
+      setNoteBlocks(
+        Array.isArray(existingNote.blocks) && existingNote.blocks.length
+          ? existingNote.blocks.map((b) => ({ color: '', bg: '', ...b, id: uid() }))
+          : [emptyNoteBlock()],
+      )
       setNoteTextColor(existingNote.text_color || '#1F2937')
       setNoteBgColor(existingNote.bg_color || '#FFFFFF')
       setNoteImportant(!!existingNote.important)
@@ -595,9 +637,9 @@ export default function LearningHub() {
     }
   }, [])
 
-  const addNoteBlock = (type) => setNoteBlocks((b) => [...b, { type, text: '' }])
-  const updateNoteBlock = (i, text) => setNoteBlocks((b) => b.map((blk, idx) => (idx === i ? { ...blk, text } : blk)))
-  const removeNoteBlock = (i) => setNoteBlocks((b) => (b.length > 1 ? b.filter((_, idx) => idx !== i) : b))
+  const addNoteBlock = (type) => setNoteBlocks((b) => [...b, emptyNoteBlock(type)])
+  const updateNoteBlock = (id, patch) => setNoteBlocks((b) => b.map((blk) => (blk.id === id ? { ...blk, ...patch } : blk)))
+  const removeNoteBlock = (id) => setNoteBlocks((b) => (b.length > 1 ? b.filter((blk) => blk.id !== id) : b))
   const handleNoteImageUpload = async (e) => {
     const files = Array.from(e.target.files || [])
     if (!files.length) return
@@ -607,49 +649,68 @@ export default function LearningHub() {
   }
   const removeNoteImage = (i) => setNoteImages((prev) => prev.filter((_, idx) => idx !== i))
 
-  // Runs document.execCommand against whatever text is currently
-  // selected inside one of the contentEditable paragraph blocks.
-  const applyInlineColor = (color) => document.execCommand('foreColor', false, color)
-  const applyList = (type) => document.execCommand(type === 'ordered' ? 'insertOrderedList' : 'insertUnorderedList')
+  // Runs document.execCommand against the text that is selected inside one
+  // of the contentEditable blocks (bold / italic / underline / colors / lists).
+  const runFormat = (command, value) => {
+    const sel = window.getSelection()
+    if (savedRange.current && sel) {
+      sel.removeAllRanges()
+      sel.addRange(savedRange.current)
+    }
+    document.execCommand('styleWithCSS', false, true)
+    document.execCommand(command, false, value)
+  }
+  const applyInlineColor = (color) => runFormat('foreColor', color)
+  const applyHighlight = (color) => runFormat('hiliteColor', color)
+  const applyList = (type) => runFormat(type === 'ordered' ? 'insertOrderedList' : 'insertUnorderedList')
 
   const saveNote = async (e) => {
     e.preventDefault()
+    if (savingLock.current.note) return
     const userId = await getUserId()
     const cleanBlocks = noteBlocks.filter((b) => htmlToPlainText(b.text).trim())
     if (!userId || (!cleanBlocks.length && !noteImages.length)) {
       showToast({ type: 'error', title: 'Write something first', description: 'Add at least one paragraph or image before saving.' })
       return
     }
-    const videoId = noteModal?.id || null
-    const plainContent = cleanBlocks.map((b) => (b.type === 'subtitle' ? b.text : htmlToPlainText(b.text))).join('\n\n')
-    const payload = {
-      video_id: videoId,
-      title: noteModal?.title || 'Learning note',
-      note_title: noteTitleText.trim() || null,
-      title_color: noteTitleColor,
-      content: plainContent || null,
-      blocks: cleanBlocks,
-      text_color: noteTextColor,
-      bg_color: noteBgColor,
-      important: noteImportant,
-    }
-    // When editing and the existing images never finished loading, leave
-    // the `images` column untouched so they can't be overwritten with [].
-    if (!editingNoteId || noteImagesLoaded) payload.images = noteImages
+    savingLock.current.note = true
+    setSavingNote(true)
+    try {
+      const videoId = noteModal?.id || null
+      const plainContent = cleanBlocks.map((b) => htmlToPlainText(b.text)).join('\n\n')
+      const storedBlocks = cleanBlocks.map(({ id, ...rest }) => rest) // eslint-disable-line no-unused-vars
+      const payload = {
+        video_id: videoId,
+        title: noteModal?.title || 'Learning note',
+        note_title: noteTitleText.trim() || null,
+        title_color: noteTitleColor,
+        content: plainContent || null,
+        blocks: storedBlocks,
+        text_color: noteTextColor,
+        bg_color: noteBgColor,
+        important: noteImportant,
+      }
+      // When editing and the existing images never finished loading, leave
+      // the `images` column untouched so they can't be overwritten with [].
+      if (!editingNoteId || noteImagesLoaded) payload.images = noteImages
 
-    if (editingNoteId) {
-      const { error: saveError } = await supabase.from('learning_notes').update(payload).eq('id', editingNoteId)
-      if (saveError) { showToast({ type: 'error', title: 'Could not update note', description: saveError.message }); return }
-      // Images may have changed — drop the cached copy so it reloads fresh.
-      delete noteImagesCache.current[editingNoteId]
-      showToast({ type: 'success', title: 'Note updated' })
-    } else {
-      const { error: saveError } = await supabase.from('learning_notes').insert({ user_id: userId, ...payload })
-      if (saveError) { showToast({ type: 'error', title: 'Could not save note', description: saveError.message }); return }
-      showToast({ type: 'success', title: 'Note saved', description: 'Your learning note was saved.' })
+      if (editingNoteId) {
+        const { error: saveError } = await supabase.from('learning_notes').update(payload).eq('id', editingNoteId)
+        if (saveError) { showToast({ type: 'error', title: 'Could not update note', description: saveError.message }); return }
+        // Images may have changed — drop the cached copy so it reloads fresh.
+        delete noteImagesCache.current[editingNoteId]
+        showToast({ type: 'success', title: 'Note updated' })
+      } else {
+        const { error: saveError } = await supabase.from('learning_notes').insert({ user_id: userId, ...payload })
+        if (saveError) { showToast({ type: 'error', title: 'Could not save note', description: saveError.message }); return }
+        showToast({ type: 'success', title: 'Note saved', description: 'Your learning note was saved.' })
+      }
+      closeNoteModal()
+      await loadData({ silent: true })
+    } finally {
+      savingLock.current.note = false
+      setSavingNote(false)
     }
-    closeNoteModal()
-    await loadData({ silent: true })
   }
 
   const confirmDeleteNote = async () => {
@@ -667,11 +728,19 @@ export default function LearningHub() {
 
   const saveGoal = async (e) => {
     e.preventDefault()
+    if (savingLock.current.goal) return
     const userId = await getUserId()
     if (!userId || !goalTitle.trim()) return
-    const { error: saveError } = await supabase.from('learning_goals').insert({ user_id: userId, title: goalTitle.trim(), target_videos: Math.max(1, Number(goalTarget) || 1), completed_videos: 0 })
-    if (saveError) { showToast({ type: 'error', title: 'Could not save goal', description: saveError.message }); return }
-    setGoalModal(false); setGoalTitle(''); setGoalTarget('5'); await loadData({ silent: true })
+    savingLock.current.goal = true
+    setSavingGoal(true)
+    try {
+      const { error: saveError } = await supabase.from('learning_goals').insert({ user_id: userId, title: goalTitle.trim(), target_videos: Math.max(1, Number(goalTarget) || 1), completed_videos: 0 })
+      if (saveError) { showToast({ type: 'error', title: 'Could not save goal', description: saveError.message }); return }
+      setGoalModal(false); setGoalTitle(''); setGoalTarget('5'); await loadData({ silent: true })
+    } finally {
+      savingLock.current.goal = false
+      setSavingGoal(false)
+    }
   }
 
   /* ---------------- Videos: add / edit / delete ---------------- */
@@ -728,6 +797,8 @@ export default function LearningHub() {
 
   const saveVideo = async (e) => {
     e.preventDefault()
+    // Lock first: a double click / double Enter can never run this twice.
+    if (savingLock.current.video) return
     const userId = await getUserId()
     if (!userId || !videoForm.title.trim() || !videoForm.youtube_url.trim()) return
     const payload = {
@@ -742,17 +813,34 @@ export default function LearningHub() {
       deadline_date: videoForm.deadline_date || null,
     }
 
-    if (editingVideoId) {
-      const { error: saveError } = await supabase.from('learning_videos').update(payload).eq('id', editingVideoId)
-      if (saveError) { showToast({ type: 'error', title: 'Could not update video', description: saveError.message }); return }
-      showToast({ type: 'success', title: 'Video updated' })
-    } else {
-      const { error: saveError } = await supabase.from('learning_videos').insert({ user_id: userId, ...payload })
-      if (saveError) { showToast({ type: 'error', title: 'Could not add video', description: saveError.message }); return }
-      showToast({ type: 'success', title: 'Video added', description: 'The video is now in your Learning Hub.' })
+    // Block duplicates: the same YouTube video can't be added twice.
+    const newKey = videoKey(payload.youtube_url)
+    const duplicate = videos.find((v) => v.id !== editingVideoId && videoKey(v.youtube_url) === newKey)
+    if (duplicate) {
+      showToast({ type: 'error', title: 'Video already added', description: `"${duplicate.title}" is already in your Learning Hub.` })
+      return
     }
-    closeVideoModal()
-    await loadData({ silent: true })
+
+    savingLock.current.video = true
+    setSavingVideo(true)
+    try {
+      if (editingVideoId) {
+        const { error: saveError } = await supabase.from('learning_videos').update(payload).eq('id', editingVideoId)
+        if (saveError) { showToast({ type: 'error', title: 'Could not update video', description: saveError.message }); return }
+        showToast({ type: 'success', title: 'Video updated' })
+      } else {
+        const { data: inserted, error: saveError } = await supabase.from('learning_videos').insert({ user_id: userId, ...payload }).select().maybeSingle()
+        if (saveError) { showToast({ type: 'error', title: 'Could not add video', description: saveError.message }); return }
+        // Show it immediately (and make the duplicate check see it right away).
+        if (inserted) setVideos((list) => (list.some((v) => v.id === inserted.id) ? list : [inserted, ...list]))
+        showToast({ type: 'success', title: 'Video added', description: 'The video is now in your Learning Hub.' })
+      }
+      closeVideoModal()
+      await loadData({ silent: true })
+    } finally {
+      savingLock.current.video = false
+      setSavingVideo(false)
+    }
   }
 
   const confirmDeleteVideo = async () => {
@@ -809,7 +897,7 @@ export default function LearningHub() {
             </Panel>
             <div className="flex items-center justify-between"><h2 className="flex items-center gap-2 text-sm font-bold"><span className="flex h-6 w-6 items-center justify-center rounded-md bg-blue-600 text-white"><Play size={13} fill="currentColor" /></span> Continue Learning</h2><span className="flex items-center gap-1.5 text-xs text-blue-600">{refreshing && <RefreshCw size={12} className="animate-spin" />}{filteredVideos.length} videos</span></div>
             {error && <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{hasDataRef.current ? 'Connection problem — showing your last saved data.' : error} <button onClick={() => loadData()} className="ml-2 font-semibold underline">Retry</button><p className="mt-1 text-xs">{error}</p></div>}
-            {loading ? <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">{[1,2,3].map((n) => <div key={n} className="h-72 animate-pulse rounded-xl border border-slate-200 bg-white" />)}</div> : filteredVideos.length === 0 ? <Panel className="p-10 text-center"><BookOpen className="mx-auto mb-3 text-slate-300" size={30} /><p className="font-semibold">No videos found</p><p className="mt-1 text-sm text-slate-500">Try another category or add a YouTube video.</p></Panel> : <div className="grid items-start gap-4 md:grid-cols-2 2xl:grid-cols-3">{filteredVideos.map((video) => <VideoCard key={video.id} video={video} notes={videoNotes(video.id)} onOpen={() => setActiveVideo(video)} onComplete={() => markCompleted(video)} onFavorite={() => updateProgress(video, { favorite: !video.favorite })} onNote={() => openNoteModal(video)} onViewNote={openViewNote} onEditNote={(note) => openNoteModal({ id: note.video_id, title: note.title }, note)} onEdit={() => openEditVideoModal(video)} onDelete={() => setDeletingVideo(video)} />)}</div>}
+            {loading ? <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{[1,2,3,4].map((n) => <div key={n} className="h-64 animate-pulse rounded-xl border border-slate-200 bg-white" />)}</div> : filteredVideos.length === 0 ? <Panel className="p-10 text-center"><BookOpen className="mx-auto mb-3 text-slate-300" size={30} /><p className="font-semibold">No videos found</p><p className="mt-1 text-sm text-slate-500">Try another category or add a YouTube video.</p></Panel> : <div className="grid items-start gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{filteredVideos.map((video) => <VideoCard key={video.id} video={video} notes={videoNotes(video.id)} onOpen={() => setActiveVideo(video)} onComplete={() => markCompleted(video)} onFavorite={() => updateProgress(video, { favorite: !video.favorite })} onNote={() => openNoteModal(video)} onViewNote={openViewNote} onEditNote={(note) => openNoteModal({ id: note.video_id, title: note.title }, note)} onEdit={() => openEditVideoModal(video)} onDelete={() => setDeletingVideo(video)} />)}</div>}
           </div>
           <aside className="flex flex-col gap-3">
             <Panel className="p-4">
@@ -862,49 +950,84 @@ export default function LearningHub() {
       </div>
     </Modal>}
 
-    {noteModal && <Modal title={editingNoteId ? 'Edit Note' : 'Save Learning Note'} onClose={closeNoteModal}>
+    {noteModal && <Modal wide title={editingNoteId ? 'Edit Note' : 'Save Learning Note'} onClose={closeNoteModal}>
       <form onSubmit={saveNote} className="space-y-4">
         <p className="text-xs text-slate-500">{noteModal.title || 'General learning note'}</p>
 
-        <label className="block text-xs font-medium">Note Title (optional)
+        {/* Note title — bigger, with its own color */}
+        <label className="block text-xs font-medium text-slate-600">Note Title (optional)
           <div className="mt-1 flex items-center gap-2">
-            <input value={noteTitleText} onChange={(e) => setNoteTitleText(e.target.value)} placeholder="e.g. Key takeaways" style={{ color: noteTitleColor }} className="flex-1 rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-bold" />
-            <input type="color" value={noteTitleColor} onChange={(e) => setNoteTitleColor(e.target.value)} title="Title color" className="h-10 w-10 shrink-0 cursor-pointer rounded-lg border border-slate-200" />
+            <input value={noteTitleText} onChange={(e) => setNoteTitleText(e.target.value)} placeholder="e.g. Key takeaways" style={{ color: noteTitleColor }} className="flex-1 rounded-xl border border-slate-200 px-4 py-3 text-xl font-extrabold tracking-tight outline-none placeholder:font-semibold placeholder:text-slate-300 focus:border-blue-400" />
+            <input type="color" value={noteTitleColor} onChange={(e) => setNoteTitleColor(e.target.value)} title="Title color" className="h-12 w-12 shrink-0 cursor-pointer rounded-xl border border-slate-200 p-1" />
           </div>
         </label>
 
-        <div className="flex flex-wrap items-center gap-4">
-          <label className="flex items-center gap-2 text-xs font-medium">Note background<input type="color" value={noteBgColor} onChange={(e) => setNoteBgColor(e.target.value)} className="h-8 w-10 cursor-pointer rounded border border-slate-200" /></label>
-        </div>
-
-        <div>
-          <p className="mb-1.5 text-xs font-medium text-slate-600">Select text in a paragraph below, then click a color to highlight it, or use the list buttons:</p>
-          <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-white p-1.5">
-            {TEXT_COLOR_SWATCHES.map((c) => (
-              <button key={c} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => applyInlineColor(c)} title={`Color text ${c}`} className="h-6 w-6 rounded-full border border-slate-200" style={{ background: c }} />
-            ))}
-            <input type="color" onMouseDown={(e) => e.preventDefault()} onChange={(e) => applyInlineColor(e.target.value)} title="Custom color" className="h-6 w-7 cursor-pointer rounded border border-slate-200" />
+        {/* Formatting toolbar — works on the selected text inside any block */}
+        <div className="sticky top-[-20px] z-10 -mx-1 rounded-xl border border-slate-200 bg-white/95 p-1.5 shadow-sm backdrop-blur">
+          <div className="flex flex-wrap items-center gap-1">
+            <ToolbarButton title="Bold" onClick={() => runFormat('bold')}><Bold size={16} /></ToolbarButton>
+            <ToolbarButton title="Italic" onClick={() => runFormat('italic')}><Italic size={16} /></ToolbarButton>
+            <ToolbarButton title="Underline" onClick={() => runFormat('underline')}><Underline size={16} /></ToolbarButton>
             <span className="mx-1 h-5 w-px bg-slate-200" />
-            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => applyList('bullet')} className="rounded-lg px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50">• Bullets</button>
-            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => applyList('ordered')} className="rounded-lg px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50">1. Numbered</button>
+            <ToolbarButton title="Bullet list" onClick={() => applyList('bullet')}><List size={16} /></ToolbarButton>
+            <ToolbarButton title="Numbered list" onClick={() => applyList('ordered')}><ListOrdered size={16} /></ToolbarButton>
+            <span className="mx-1 h-5 w-px bg-slate-200" />
+            <span className="px-1 text-[10px] font-medium text-slate-400">Text</span>
+            {TEXT_COLOR_SWATCHES.map((c) => (
+              <button key={c} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => applyInlineColor(c)} title={`Text color ${c}`} className="h-5 w-5 rounded-full border border-slate-200 transition hover:scale-110" style={{ background: c }} />
+            ))}
+            <input type="color" onMouseDown={(e) => e.preventDefault()} onChange={(e) => applyInlineColor(e.target.value)} title="Custom text color" className="h-6 w-7 cursor-pointer rounded border border-slate-200" />
+            <span className="mx-1 h-5 w-px bg-slate-200" />
+            <Highlighter size={14} className="text-slate-400" />
+            {HIGHLIGHT_SWATCHES.map((c) => (
+              <button key={c} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => applyHighlight(c)} title={`Highlight ${c}`} className="h-5 w-5 rounded border border-slate-200 transition hover:scale-110" style={{ background: c }} />
+            ))}
+            <input type="color" onMouseDown={(e) => e.preventDefault()} onChange={(e) => applyHighlight(e.target.value)} title="Custom highlight color" className="h-6 w-7 cursor-pointer rounded border border-slate-200" />
+            <span className="mx-1 h-5 w-px bg-slate-200" />
+            <ToolbarButton title="Clear formatting on selection" onClick={() => runFormat('removeFormat')}><Eraser size={16} /></ToolbarButton>
           </div>
+          <p className="px-1.5 pt-1 text-[10px] text-slate-400">Select text inside a block, then use the tools above. Each block also has its own text and background color.</p>
         </div>
 
-        <div className="space-y-2 rounded-xl border border-slate-200 p-3" style={{ background: noteBgColor }}>
-          {noteBlocks.map((block, i) => (
-            <div key={i} className="flex items-start gap-2">
-              <span className="mt-2 shrink-0 rounded bg-slate-900/5 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-slate-500">{block.type}</span>
-              {block.type === 'subtitle' ? (
-                <input value={block.text} onChange={(e) => updateNoteBlock(i, e.target.value)} placeholder="Subtitle…" className="flex-1 bg-transparent text-sm font-bold text-slate-800 outline-none" />
-              ) : (
-                <RichParagraphBlock html={block.text} onChange={(html) => updateNoteBlock(i, html)} />
-              )}
-              {noteBlocks.length > 1 && <button type="button" onClick={() => removeNoteBlock(i)} className="mt-1 shrink-0 text-slate-400 hover:text-rose-500"><X size={14} /></button>}
-            </div>
-          ))}
+        <div className="flex flex-wrap items-center gap-4">
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-600">Note background<input type="color" value={noteBgColor} onChange={(e) => setNoteBgColor(e.target.value)} className="h-8 w-10 cursor-pointer rounded border border-slate-200" /></label>
+        </div>
+
+        {/* Blocks: every subtitle / paragraph has its own text color + background */}
+        <div className="space-y-3 rounded-xl border border-slate-200 p-3" style={{ background: noteBgColor }}>
+          {noteBlocks.map((block) => {
+            const isSubtitle = block.type === 'subtitle'
+            return (
+              <div key={block.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+                <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-slate-50 px-2.5 py-1.5">
+                  <span className="rounded bg-slate-900/5 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">{isSubtitle ? 'Subtitle' : 'Paragraph'}</span>
+                  <div className="ml-auto flex items-center gap-3">
+                    <label className="flex items-center gap-1.5 text-[10px] font-medium text-slate-500">Text
+                      <input type="color" value={block.color || DEFAULT_BLOCK_COLOR} onChange={(e) => updateNoteBlock(block.id, { color: e.target.value })} title="Block text color" className="h-6 w-7 cursor-pointer rounded border border-slate-200" />
+                    </label>
+                    <label className="flex items-center gap-1.5 text-[10px] font-medium text-slate-500">Background
+                      <input type="color" value={block.bg || DEFAULT_BLOCK_BG} onChange={(e) => updateNoteBlock(block.id, { bg: e.target.value })} title="Block background color" className="h-6 w-7 cursor-pointer rounded border border-slate-200" />
+                    </label>
+                    {(block.color || block.bg) && <button type="button" onClick={() => updateNoteBlock(block.id, { color: '', bg: '' })} className="text-[10px] font-medium text-slate-400 hover:text-slate-700">Reset</button>}
+                    {noteBlocks.length > 1 && <button type="button" onClick={() => removeNoteBlock(block.id)} title="Remove block" className="text-slate-400 hover:text-rose-500"><X size={14} /></button>}
+                  </div>
+                </div>
+                <div className="px-3 py-2.5" style={{ background: block.bg || undefined }}>
+                  <RichBlock
+                    html={block.text}
+                    onChange={(html) => updateNoteBlock(block.id, { text: html })}
+                    placeholder={isSubtitle ? 'Subtitle…' : 'Write your note…'}
+                    singleLine={isSubtitle}
+                    style={{ color: block.color || undefined }}
+                    className={isSubtitle ? 'text-base font-bold leading-6 text-slate-800' : 'text-sm leading-6 text-slate-700'}
+                  />
+                </div>
+              </div>
+            )
+          })}
           <div className="flex gap-2 pt-1">
-            <button type="button" onClick={() => addNoteBlock('subtitle')} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50">+ Subtitle</button>
-            <button type="button" onClick={() => addNoteBlock('paragraph')} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50">+ Paragraph</button>
+            <button type="button" onClick={() => addNoteBlock('subtitle')} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50">+ Subtitle</button>
+            <button type="button" onClick={() => addNoteBlock('paragraph')} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50">+ Paragraph</button>
           </div>
         </div>
 
@@ -923,16 +1046,19 @@ export default function LearningHub() {
         )}
 
         <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={noteImportant} onChange={(e) => setNoteImportant(e.target.checked)} /> Mark as important</label>
-        <div className="flex justify-end gap-2"><button type="button" onClick={closeNoteModal} className="rounded-lg border px-4 py-2 text-sm">Cancel</button><button className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white">{editingNoteId ? 'Save Changes' : 'Save Note'}</button></div>
+        <div className="flex justify-end gap-2"><button type="button" onClick={closeNoteModal} className="rounded-lg border px-4 py-2 text-sm">Cancel</button><button disabled={savingNote} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">{savingNote ? 'Saving…' : editingNoteId ? 'Save Changes' : 'Save Note'}</button></div>
       </form>
     </Modal>}
 
-    {viewingNote && <Modal title={<span style={{ color: viewingNote.title_color || '#111827' }}>{viewingNote.note_title || viewingNote.title || 'Learning note'}</span>} onClose={closeViewNote}>
-      <div className="space-y-3 rounded-xl p-3" style={{ background: viewingNote.bg_color || '#ffffff' }}>
-        {(Array.isArray(viewingNote.blocks) ? viewingNote.blocks : []).map((b, i) => b.type === 'subtitle'
-          ? <h4 key={i} className="text-base font-bold text-slate-800">{b.text}</h4>
-          : <div key={i} className="whitespace-pre-wrap text-sm leading-6 text-slate-700 [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5" dangerouslySetInnerHTML={{ __html: b.text }} />
-        )}
+    {viewingNote && <Modal wide title={<span className="text-xl font-extrabold tracking-tight" style={{ color: viewingNote.title_color || '#111827' }}>{viewingNote.note_title || viewingNote.title || 'Learning note'}</span>} onClose={closeViewNote}>
+      <div className="space-y-2.5 rounded-xl p-3" style={{ background: viewingNote.bg_color || '#ffffff' }}>
+        {(Array.isArray(viewingNote.blocks) ? viewingNote.blocks : []).map((b, i) => {
+          const blockStyle = { color: b.color || undefined, background: b.bg || undefined }
+          const pad = b.bg ? 'rounded-lg px-3 py-2' : ''
+          return b.type === 'subtitle'
+            ? <h4 key={i} className={`text-base font-bold leading-6 text-slate-800 ${pad}`} style={blockStyle} dangerouslySetInnerHTML={{ __html: b.text }} />
+            : <div key={i} className={`whitespace-pre-wrap text-sm leading-6 text-slate-700 [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5 ${pad}`} style={blockStyle} dangerouslySetInnerHTML={{ __html: b.text }} />
+        })}
         {!(viewingNote.blocks?.length) && viewingNote.content && <p className="whitespace-pre-wrap text-sm leading-6 text-slate-700">{viewingNote.content}</p>}
         {viewImagesLoading && <p className="flex items-center gap-1.5 text-[11px] text-slate-400"><LoaderCircle size={12} className="animate-spin" /> Loading images…</p>}
         {viewImagesError && !viewImagesLoading && (
@@ -965,7 +1091,7 @@ export default function LearningHub() {
       </div>
     </Modal>}
 
-    {goalModal && <Modal title="Set a Learning Goal" onClose={() => setGoalModal(false)}><form onSubmit={saveGoal} className="space-y-4"><label className="block text-sm font-medium">Goal name<input value={goalTitle} onChange={(e) => setGoalTitle(e.target.value)} required placeholder="e.g. Finish Market Structure course" className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal outline-none focus:border-blue-400" /></label><label className="block text-sm font-medium">Target videos<input type="number" min="1" value={goalTarget} onChange={(e) => setGoalTarget(e.target.value)} required className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal outline-none focus:border-blue-400" /></label><div className="flex justify-end gap-2"><button type="button" onClick={() => setGoalModal(false)} className="rounded-lg border px-4 py-2 text-sm">Cancel</button><button className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white">Save Goal</button></div></form></Modal>}
+    {goalModal && <Modal title="Set a Learning Goal" onClose={() => setGoalModal(false)}><form onSubmit={saveGoal} className="space-y-4"><label className="block text-sm font-medium">Goal name<input value={goalTitle} onChange={(e) => setGoalTitle(e.target.value)} required placeholder="e.g. Finish Market Structure course" className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal outline-none focus:border-blue-400" /></label><label className="block text-sm font-medium">Target videos<input type="number" min="1" value={goalTarget} onChange={(e) => setGoalTarget(e.target.value)} required className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal outline-none focus:border-blue-400" /></label><div className="flex justify-end gap-2"><button type="button" onClick={() => setGoalModal(false)} className="rounded-lg border px-4 py-2 text-sm">Cancel</button><button disabled={savingGoal} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">{savingGoal ? 'Saving…' : 'Save Goal'}</button></div></form></Modal>}
 
     {videoModal && <Modal title={editingVideoId ? 'Edit Video' : 'Add YouTube Video'} onClose={closeVideoModal}>
       <form onSubmit={saveVideo} className="space-y-3">
@@ -1028,7 +1154,7 @@ export default function LearningHub() {
           </div>
           <span className="mt-1 block text-[10px] font-normal text-slate-400">You'll get a reminder here when it's due soon or overdue.</span>
         </label>
-        <div className="flex justify-end gap-2 pt-2"><button type="button" onClick={closeVideoModal} className="rounded-lg border px-4 py-2 text-sm">Cancel</button><button className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white">{editingVideoId ? 'Save Changes' : 'Add Video'}</button></div>
+        <div className="flex justify-end gap-2 pt-2"><button type="button" onClick={closeVideoModal} className="rounded-lg border px-4 py-2 text-sm">Cancel</button><button disabled={savingVideo} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">{savingVideo ? 'Saving…' : editingVideoId ? 'Save Changes' : 'Add Video'}</button></div>
       </form>
     </Modal>}
 
@@ -1062,20 +1188,21 @@ const CLAMP_3_STYLE = {
   wordBreak: 'break-word',
 }
 
+// Compact card (4 per row on wide screens).
 function VideoCard({ video, notes = [], onOpen, onComplete, onFavorite, onNote, onViewNote, onEditNote, onEdit, onDelete }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [showAllNotes, setShowAllNotes] = useState(false)
   const deadline = deadlineInfo(video)
   const deadlineTone = deadline?.tone === 'danger' ? 'bg-red-50 text-red-700' : deadline?.tone === 'warning' ? 'bg-amber-50 text-amber-700' : 'bg-slate-50 text-slate-600'
   const visibleNotes = showAllNotes ? notes : notes.slice(0, 2)
-  return <article className="min-w-0 rounded-xl border border-blue-100/80 bg-white p-3 shadow-[0_2px_8px_rgba(37,99,235,0.05)] transition hover:-translate-y-0.5 hover:shadow-md">
-    <button onClick={onOpen} className="group block w-full text-left"><div className="relative overflow-hidden rounded-lg"><Thumbnail video={video} /><span className="absolute inset-0 flex items-center justify-center bg-slate-950/0 text-white transition group-hover:bg-slate-950/20"><span className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-600 opacity-0 shadow-lg transition group-hover:opacity-100"><Play size={17} fill="currentColor" /></span></span></div></button>
-    <div className="flex items-start gap-2 pt-3">
-      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-50 text-[10px] font-bold text-indigo-700">{(video.channel || 'Y').slice(0,1).toUpperCase()}</div>
-      <button onClick={onOpen} className="min-w-0 flex-1 text-left"><h3 className="line-clamp-2 text-xs font-semibold leading-5 text-slate-800">{video.title}</h3><p className="mt-0.5 text-[10px] text-slate-400">{video.channel || 'YouTube'}</p></button>
-      <button onClick={onFavorite} title={video.favorite ? 'Remove favorite' : 'Add favorite'} className={`rounded p-1 ${video.favorite ? 'text-rose-500' : 'text-slate-400 hover:text-rose-500'}`}><Heart size={15} fill={video.favorite ? 'currentColor' : 'none'} /></button>
+  return <article className="min-w-0 rounded-xl border border-blue-100/80 bg-white p-2.5 shadow-[0_2px_8px_rgba(37,99,235,0.05)] transition hover:-translate-y-0.5 hover:shadow-md">
+    <button onClick={onOpen} className="group block w-full text-left"><div className="relative overflow-hidden rounded-lg"><Thumbnail video={video} /><span className="absolute inset-0 flex items-center justify-center bg-slate-950/0 text-white transition group-hover:bg-slate-950/20"><span className="flex h-9 w-9 items-center justify-center rounded-full bg-blue-600 opacity-0 shadow-lg transition group-hover:opacity-100"><Play size={15} fill="currentColor" /></span></span></div></button>
+    <div className="flex items-start gap-1.5 pt-2.5">
+      <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-50 text-[10px] font-bold text-indigo-700">{(video.channel || 'Y').slice(0,1).toUpperCase()}</div>
+      <button onClick={onOpen} className="min-w-0 flex-1 text-left"><h3 className="line-clamp-2 text-xs font-semibold leading-4 text-slate-800">{video.title}</h3><p className="mt-0.5 truncate text-[10px] text-slate-400">{video.channel || 'YouTube'}</p></button>
+      <button onClick={onFavorite} title={video.favorite ? 'Remove favorite' : 'Add favorite'} className={`rounded p-1 ${video.favorite ? 'text-rose-500' : 'text-slate-400 hover:text-rose-500'}`}><Heart size={14} fill={video.favorite ? 'currentColor' : 'none'} /></button>
       <div className="relative">
-        <button onClick={() => setMenuOpen((o) => !o)} title="More options" className="rounded p-1 text-slate-400 hover:text-blue-600"><MoreVertical size={15} /></button>
+        <button onClick={() => setMenuOpen((o) => !o)} title="More options" className="rounded p-1 text-slate-400 hover:text-blue-600"><MoreVertical size={14} /></button>
         {menuOpen && (
           <>
             <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(false)} />
@@ -1088,18 +1215,18 @@ function VideoCard({ video, notes = [], onOpen, onComplete, onFavorite, onNote, 
         )}
       </div>
     </div>
-    <div className="mt-2 flex flex-wrap gap-1.5">
-      <span className="rounded-full bg-blue-50 px-2 py-1 text-[10px] text-blue-700">{video.category}</span>
-      <span className="rounded-full bg-slate-50 px-2 py-1 text-[10px] text-slate-600">{video.level || 'All levels'}</span>
-      {deadline && <span className={`flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-medium ${deadlineTone}`}><CalendarClock size={11} /> {deadline.label}</span>}
+    <div className="mt-2 flex flex-wrap gap-1">
+      <span className="max-w-full truncate rounded-full bg-blue-50 px-2 py-0.5 text-[10px] text-blue-700">{video.category}</span>
+      <span className="rounded-full bg-slate-50 px-2 py-0.5 text-[10px] text-slate-600">{video.level || 'All levels'}</span>
+      {deadline && <span className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${deadlineTone}`}><CalendarClock size={10} /> {deadline.label}</span>}
     </div>
-    <div className="mt-3"><div className="mb-1 flex justify-between text-[10px] text-slate-400"><span>{video.completed ? 'Completed' : video.watched_seconds ? `Watched ${formatDuration(video.watched_seconds)} / ${formatDuration(video.duration_seconds)}` : 'Not started'}</span><span>{video.completed ? '100%' : `${video.progress_percent}%`}</span></div><ProgressLine value={video.completed ? 100 : video.progress_percent} /></div>
-    <button onClick={onOpen} className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 py-2.5 text-xs font-semibold text-white transition hover:bg-indigo-700">{video.completed ? 'Review Video' : video.watched_seconds ? 'Continue Watching' : 'Start Learning'} <ChevronRight size={14} /></button>
-    <button onClick={onComplete} className="mt-2 w-full text-[10px] font-medium text-emerald-600 hover:text-emerald-700">{video.completed ? '✓ Completed' : 'Mark as completed'}</button>
+    <div className="mt-2.5"><div className="mb-1 flex justify-between gap-2 text-[10px] text-slate-400"><span className="truncate">{video.completed ? 'Completed' : video.watched_seconds ? `Watched ${formatDuration(video.watched_seconds)} / ${formatDuration(video.duration_seconds)}` : 'Not started'}</span><span>{video.completed ? '100%' : `${video.progress_percent}%`}</span></div><ProgressLine value={video.completed ? 100 : video.progress_percent} /></div>
+    <button onClick={onOpen} className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 py-2 text-[11px] font-semibold text-white transition hover:bg-indigo-700">{video.completed ? 'Review Video' : video.watched_seconds ? 'Continue Watching' : 'Start Learning'} <ChevronRight size={13} /></button>
+    <button onClick={onComplete} className="mt-1.5 w-full text-[10px] font-medium text-emerald-600 hover:text-emerald-700">{video.completed ? '✓ Completed' : 'Mark as completed'}</button>
 
     {/* Notes for THIS video only — compact preview: title + first 3 lines then "...". Click a note to read the whole thing. */}
-    <div className="mt-3 border-t border-slate-100 pt-3">
-      <div className="mb-2 flex items-center justify-between">
+    <div className="mt-2.5 border-t border-slate-100 pt-2.5">
+      <div className="mb-1.5 flex items-center justify-between">
         <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
           <StickyNote size={12} className="text-blue-600" /> Notes
           <span className="rounded-full bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">{notes.length}</span>
@@ -1111,7 +1238,7 @@ function VideoCard({ video, notes = [], onOpen, onComplete, onFavorite, onNote, 
       ) : (
         <div className="space-y-1.5">
           {visibleNotes.map((note) => (
-            <div key={note.id} className="flex items-start gap-1.5 overflow-hidden rounded-lg border border-slate-100 px-2.5 py-2" style={{ background: note.bg_color || '#ffffff' }}>
+            <div key={note.id} className="flex items-start gap-1.5 overflow-hidden rounded-lg border border-slate-100 px-2 py-1.5" style={{ background: note.bg_color || '#ffffff' }}>
               <button onClick={() => onViewNote(note)} className="min-w-0 flex-1 text-left">
                 <div className="flex items-center gap-1.5">
                   <div className="min-w-0 flex-1 truncate text-[11px] font-semibold" style={{ color: note.title_color || '#334155' }}>{note.note_title || 'Note'}</div>
