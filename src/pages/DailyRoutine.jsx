@@ -16,6 +16,7 @@ import {
   fetchLearningVideos, fetchLogs, fetchTasks, seedStarter, setLog, updateGoal, updateTask,
 } from '../services/routineService'
 import { fetchWorshipDays } from '../services/worshipService'
+import { supabase } from '../lib/supabaseClient'
 
 /* ---------- hero image: src/assets/Routine.(png|jpg|jpeg|webp|svg) ---------- */
 const routineImgs = import.meta.glob('../assets/[Rr]outine.*', { eager: true, import: 'default' })
@@ -33,7 +34,7 @@ function TafsirIcon({ className = '' }) {
 
 /* ---------- constants ---------- */
 const ARABIC = { fontFamily: "'Amiri','Noto Naskh Arabic',serif" }
-const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0]
+const WEEK_ORDER = [6, 0, 1, 2, 3, 4, 5] // Somali week: Sat, Sun, Mon ... Fri
 const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6]
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const TRADES_PER_HOUR = 5
@@ -73,7 +74,8 @@ const pad = (n) => String(n).padStart(2, '0')
 const toKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 const fromKey = (k) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d) }
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x }
-const mondayOf = (d) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); const diff = (x.getDay() + 6) % 7; return addDays(x, -diff) }
+// Weeks start on SATURDAY (Somali week): Sat Sun Mon Tue Wed Thu Fri.
+const weekStartOf = (d) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); const diff = (x.getDay() + 1) % 7; return addDays(x, -diff) }
 const monthDates = (y, m) => Array.from({ length: new Date(y, m + 1, 0).getDate() }, (_, i) => toKey(new Date(y, m, i + 1)))
 const shortDate = (k) => fromKey(k).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 const toMin = (hhmm) => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m }
@@ -100,6 +102,10 @@ const pct = (a, b) => (b > 0 ? Math.round((a / b) * 100) : 0)
 const goalPct = (g) => Math.max(0, Math.min(100, Math.round((Number(g.current_value) / Number(g.target_value || 1)) * 100)))
 const isSched = (t, key) =>
   t.only_date ? t.only_date === key : key >= t.start_date && t.days.includes(fromKey(key).getDay())
+// Week a weekly goal belongs to (old Monday-based goals map to their Saturday week).
+const goalWeekKey = (g) => (g.week_start ? toKey(weekStartOf(fromKey(String(g.week_start).slice(0, 10)))) : '')
+// Month ('YYYY-MM') a monthly goal belongs to (old goals without a month use their creation month).
+const goalMonthKey = (g) => (g.week_start ? String(g.week_start).slice(0, 7) : String(g.created_at || '').slice(0, 7) || toKey(new Date()).slice(0, 7))
 
 /* ---------- quick add parser ---------- */
 const CAT_WORDS = [
@@ -324,6 +330,8 @@ function TaskModal({ initial, defaultDate, videos, saving = false, onSave, onDel
     worship_key: initial.worship_key || '',
     video_id: initial.video_id || '',
     video_minutes: initial.video_minutes || 30,
+    default_minutes: initial._default_minutes ?? initial.video_minutes ?? 30,
+    scope: 'all',
     bt_hours: initial.bt_hours || 1,
   })
   const [err, setErr] = useState('')
@@ -355,6 +363,7 @@ function TaskModal({ initial, defaultDate, videos, saving = false, onSave, onDel
     if (!once && !f.days.length) return setErr('Pick at least one day.')
     if (hasVideo && !(Number(f.video_minutes) > 0)) return setErr('Write how many minutes to watch.')
     if (showBacktest && !(Number(f.bt_hours) > 0)) return setErr('Write how many hours.')
+    const dayOnly = !!f.id && hasVideo && !once && f.scope === 'day'
     onSave({
       ...f,
       title: f.title.trim(),
@@ -363,7 +372,9 @@ function TaskModal({ initial, defaultDate, videos, saving = false, onSave, onDel
       is_habit: once ? false : f.is_habit,
       worship_key: showWorship ? WORSHIP_ALL : null,
       video_id: hasVideo ? f.video_id : null,
-      video_minutes: hasVideo ? Number(f.video_minutes) : null,
+      video_minutes: hasVideo ? Number(dayOnly ? f.default_minutes : f.video_minutes) : null,
+      day_minutes: dayOnly ? Number(f.video_minutes) : null,
+      day_date: dayOnly ? defaultDate : null,
       bt_hours: showBacktest ? Number(f.bt_hours) : null,
     })
   }
@@ -408,10 +419,20 @@ function TaskModal({ initial, defaultDate, videos, saving = false, onSave, onDel
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-600">Minutes to watch {once ? '' : 'each day'}</label>
                   <input type="number" min="1" className={input} value={f.video_minutes} onChange={(e) => setF({ ...f, video_minutes: e.target.value })} />
+                  {!once && !!f.id && (
+                    <div className="mt-2 flex gap-1.5">
+                      {[['day', `Only ${shortDate(defaultDate)}`], ['all', 'All days']].map(([k, l]) => (
+                        <button
+                          key={k} type="button" onClick={() => setF({ ...f, scope: k })}
+                          className={`flex-1 rounded-lg border py-1.5 text-[11px] font-medium ${f.scope === k ? 'border-sky-600 bg-sky-50 text-sky-700' : 'border-slate-200 text-slate-500'}`}
+                        >Apply minutes to: {l}</button>
+                      ))}
+                    </div>
+                  )}
                   <p className="mt-1 text-[11px] text-slate-500">
                     {once
                       ? 'Done automatically when you watch this many minutes in Learning Hub after creating the task.'
-                      : 'Pick the days below. Each planned day adds this many minutes to the plan: day 1 = 1x, day 2 = 2x, and so on. A day turns Done when your total watched minutes (since creating the task) reach its share.'}
+                      : 'Every planned day is separate: it needs its own minutes, counted only on that same day. A new day starts from zero, and changing the minutes replaces the old number (it is never added).'}
                   </p>
                 </div>
               )}
@@ -491,20 +512,21 @@ function TaskModal({ initial, defaultDate, videos, saving = false, onSave, onDel
   )
 }
 
-function GoalModal({ initial, weekLabel, videos = [], saving = false, onSave, onDelete, onClose }) {
+function GoalModal({ initial, weekLabel, monthLabel = '', videos = [], saving = false, onSave, onDelete, onClose }) {
   const [f, setF] = useState(initial)
   const [err, setErr] = useState('')
   const isWeek = f.kind === 'week'
-  const isLearning = isWeek && f.link_type === 'learning'
+  const isLinked = f.kind === 'week' || f.kind === 'goal' // weekly OR monthly goals can be linked
+  const isLearning = isLinked && f.link_type === 'learning'
   const submit = () => {
     if (saving) return
     if (!f.title.trim()) return setErr('Write a goal name.')
     if (!(Number(f.target_value) > 0)) return setErr('Target must be more than 0.')
-    if (isWeek && f.link_type === 'learning' && !f.link_video_id) return setErr('Choose a video to track.')
+    if (isLinked && f.link_type === 'learning' && !f.link_video_id) return setErr('Choose a video to track.')
     onSave({
       ...f, title: f.title.trim(), subtitle: f.subtitle?.trim() || null,
-      plan: isWeek ? (f.plan?.trim() || null) : null,
-      link_type: isWeek ? (f.link_type || null) : null,
+      plan: isLinked ? (f.plan?.trim() || null) : null,
+      link_type: isLinked ? (f.link_type || null) : null,
       current_value: Number(f.current_value) || 0, target_value: Number(f.target_value),
     })
   }
@@ -521,8 +543,8 @@ function GoalModal({ initial, weekLabel, videos = [], saving = false, onSave, on
       <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
           <div>
-            <h3 className="text-[16px] font-bold text-slate-900">{f.id ? (isWeek ? 'Weekly Goal' : 'Edit Goal') : (isWeek ? 'Add Weekly Goal' : 'Add Goal')}</h3>
-            {isWeek && <p className="text-xs text-slate-500">Week: {weekLabel}</p>}
+            <h3 className="text-[16px] font-bold text-slate-900">{f.id ? (isWeek ? 'Weekly Goal' : 'Monthly Goal') : (isWeek ? 'Add Weekly Goal' : 'Add Monthly Goal')}</h3>
+            <p className="text-xs text-slate-500">{isWeek ? `Week: ${weekLabel}` : `Month: ${monthLabel}`}</p>
           </div>
           <button onClick={onClose} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
         </div>
@@ -535,22 +557,22 @@ function GoalModal({ initial, weekLabel, videos = [], saving = false, onSave, on
             <label className="mb-1 block text-xs font-medium text-slate-600">Note (optional)</label>
             <input className={input} value={f.subtitle || ''} onChange={(e) => setF({ ...f, subtitle: e.target.value })} placeholder="e.g. Trading, Deen, Health" />
           </div>
-          {isWeek && (
+          {isLinked && (
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600">My plan for this goal</label>
               <textarea
                 rows={4} className={input} value={f.plan || ''}
                 onChange={(e) => setF({ ...f, plan: e.target.value })}
-                placeholder="How will you reach it this week? Write the steps..."
+                placeholder={isWeek ? 'How will you reach it this week? Write the steps...' : 'How will you reach it this month? Write the steps...'}
               />
             </div>
           )}
-          {isWeek && (
+          {isLinked && (
             <div className="space-y-2 rounded-xl border border-indigo-100 bg-indigo-50/50 p-3">
               <label className="block text-xs font-medium text-slate-700">Track automatically</label>
               <select className={input} value={f.link_type || ''} onChange={(e) => setF({ ...f, link_type: e.target.value, unit: e.target.value === 'backtest' ? 'trades' : e.target.value === 'learning' ? 'min' : f.unit })}>
                 <option value="">Manual (I update it)</option>
-                <option value="backtest">Backtesting trades (this week)</option>
+                <option value="backtest">{isWeek ? 'Backtesting trades (this week)' : 'Backtesting trades (this month)'}</option>
                 <option value="learning">Learning video (minutes watched)</option>
               </select>
               {f.link_type === 'learning' && (
@@ -562,7 +584,7 @@ function GoalModal({ initial, weekLabel, videos = [], saving = false, onSave, on
               {f.link_type && (
                 <p className="text-[11px] text-slate-500">
                   {f.link_type === 'backtest'
-                    ? 'Target = trades for the week. "Current" updates by itself.'
+                    ? `Target = trades for the ${isWeek ? 'week' : 'month'}. "Current" updates by itself.`
                     : 'Target = MINUTES you must watch (the video length is filled in for you). Minutes watched after you save are added automatically. You can also type Current yourself (e.g. you started from the middle of the video).'}
                 </p>
               )}
@@ -571,7 +593,7 @@ function GoalModal({ initial, weekLabel, videos = [], saving = false, onSave, on
           <div className="grid grid-cols-3 gap-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600">Current</label>
-              <input type="number" step="any" className={`${input} ${isWeek && f.link_type === 'backtest' ? 'bg-slate-50 text-slate-400' : ''}`} disabled={isWeek && f.link_type === 'backtest'} value={f.current_value} onChange={(e) => setF({ ...f, current_value: e.target.value })} />
+              <input type="number" step="any" className={`${input} ${isLinked && f.link_type === 'backtest' ? 'bg-slate-50 text-slate-400' : ''}`} disabled={isLinked && f.link_type === 'backtest'} value={f.current_value} onChange={(e) => setF({ ...f, current_value: e.target.value })} />
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600">{isLearning ? 'Target (min)' : 'Target'}</label>
@@ -618,6 +640,12 @@ export default function DailyRoutine() {
   const [videos, setVideos] = useState([])
   const [vprog, setVprog] = useState({})
   const [shots, setShots] = useState({}) // backtest trades logged per day
+  const [vprogReady, setVprogReady] = useState(false)
+  const [vupd, setVupd] = useState({}) // video_id -> last progress update time
+  const [vdays, setVdays] = useState({}) // `${taskId}|${date}` -> { baseline, seen, minutes } (per-day video tracking)
+  const [vdaysOk, setVdaysOk] = useState(true)
+  const [vdaysReady, setVdaysReady] = useState(false)
+  const syncingRef = useRef({})
   const [goals, setGoals] = useState([])
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState('')
@@ -625,7 +653,7 @@ export default function DailyRoutine() {
 
   const [selectedDate, setSelectedDate] = useState(todayKey)
   const [viewMonth, setViewMonth] = useState(() => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), 1) })
-  const [weekStart, setWeekStart] = useState(() => mondayOf(new Date()))
+  const [weekStart, setWeekStart] = useState(() => weekStartOf(new Date()))
   const [filter, setFilter] = useState('all')
   const [nowMin, setNowMin] = useState(minutesNow())
   const [taskModal, setTaskModal] = useState(null)
@@ -671,6 +699,8 @@ export default function DailyRoutine() {
       const [v, p] = await Promise.all([fetchLearningVideos(user.id), fetchLearningProgress(user.id)])
       setVideos(v)
       setVprog(Object.fromEntries(p.map((r) => [r.video_id, Number(r.watched_seconds) || 0])))
+      setVupd(Object.fromEntries(p.map((r) => [r.video_id, r.updated_at || null])))
+      setVprogReady(true)
       try {
         setShots(await fetchBacktestShots(user.id, toKey(addDays(new Date(), -120))))
       } catch (e) {
@@ -688,6 +718,98 @@ export default function DailyRoutine() {
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [user, loadLearning])
+
+  /* ----- per-day video tracking: every planned day has its own minutes and its own starting point ----- */
+  const loadVdays = useCallback(async () => {
+    try {
+      const { data, error: vErr } = await supabase
+        .from('routine_video_days').select('*').eq('user_id', user.id)
+        .gte('log_date', toKey(addDays(new Date(), -400)))
+      if (vErr) throw vErr
+      const m = {}
+      ;(data || []).forEach((r) => {
+        m[`${r.task_id}|${r.log_date}`] = {
+          baseline: r.baseline_seconds == null ? null : Number(r.baseline_seconds),
+          seen: Number(r.seen_seconds) || 0,
+          minutes: r.minutes == null ? null : Number(r.minutes),
+        }
+      })
+      setVdays(m)
+      setVdaysOk(true)
+    } catch (e) {
+      console.error('Video day tracking (run the routine_video_days SQL):', e)
+      setVdaysOk(false)
+    }
+    setVdaysReady(true)
+  }, [user])
+
+  useEffect(() => {
+    if (!user) return
+    loadVdays()
+  }, [user, loadVdays])
+
+  const saveVdayRow = async (taskId, dateKey, row) => {
+    const { error: vErr } = await supabase.from('routine_video_days').upsert({
+      user_id: user.id, task_id: String(taskId), log_date: dateKey,
+      baseline_seconds: row.baseline, seen_seconds: row.seen, minutes: row.minutes ?? null,
+    }, { onConflict: 'task_id,log_date' })
+    if (vErr) throw vErr
+    setVdays((p) => ({ ...p, [`${taskId}|${dateKey}`]: row }))
+  }
+
+  // Today's starting point for each repeating video task, plus keeping "seen" fresh.
+  useEffect(() => {
+    if (!user || !loaded || !vprogReady || !vdaysReady || !vdaysOk) return
+    const startToday = new Date(); startToday.setHours(0, 0, 0, 0)
+    const yesterday = toKey(addDays(startToday, -1))
+    tasks.forEach((t) => {
+      if (!t.video_id || t.only_date || !isSched(t, todayKey)) return
+      const key = `${t.id}|${todayKey}`
+      const cur = vprog[t.video_id] || 0
+      const row = vdays[key]
+      const needsBase = !row || row.baseline == null
+      if (!needsBase && cur <= row.seen) return
+      if (syncingRef.current[key]) return
+      syncingRef.current[key] = true
+      let next
+      let finalizePrev = null
+      if (needsBase) {
+        let baseline
+        if (t.start_date === todayKey) {
+          baseline = t.video_baseline_seconds || 0
+        } else {
+          const upd = vupd[t.video_id]
+          let prev = null
+          Object.entries(vdays).forEach(([k, r]) => {
+            const [tid, d] = k.split('|')
+            if (tid === String(t.id) && d < todayKey && r.baseline != null && (!prev || d > prev.d)) prev = { d, r }
+          })
+          if (upd && new Date(upd) < startToday) {
+            baseline = cur // not watched today yet: exact starting point
+            if (prev && prev.d === yesterday && baseline > prev.r.seen) finalizePrev = { d: prev.d, row: { ...prev.r, seen: baseline } }
+          } else {
+            baseline = prev ? prev.r.seen : (t.video_baseline_seconds || 0)
+          }
+        }
+        baseline = Math.min(baseline, cur)
+        next = { baseline, seen: Math.max(cur, baseline), minutes: row?.minutes ?? t.video_minutes }
+      } else {
+        next = { ...row, seen: cur }
+      }
+      ;(async () => {
+        try {
+          await saveVdayRow(t.id, todayKey, next)
+          if (finalizePrev) await saveVdayRow(t.id, finalizePrev.d, finalizePrev.row)
+        } catch (e) {
+          console.error(e)
+          setVdaysOk(false)
+        } finally {
+          syncingRef.current[key] = false
+        }
+      })()
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, loaded, tasks, vprog, vupd, vdays, vprogReady, vdaysReady, vdaysOk, todayKey])
 
   // Always read the CURRENT watch progress straight from the database before
   // a video task / goal is saved, so its starting point (baseline) is exact
@@ -739,20 +861,19 @@ export default function DailyRoutine() {
 
   /* ----- derived helpers ----- */
   const scheduledOn = (key) => tasks.filter((t) => isSched(t, key))
-  const watchedMin = (t) => Math.max(0, Math.floor(((vprog[t.video_id] || 0) - (t.video_baseline_seconds || 0)) / 60))
-  // Minutes that must be watched in total for `key` to be Done.
-  // One-day task: just video_minutes. Repeating task: video_minutes x (number of
-  // planned days from the start up to and including `key`).
-  const videoNeed = (t, key) => {
-    const per = t.video_minutes || 1
-    if (t.only_date) return per
-    let count = 0
-    const end = fromKey(key)
-    const begin = t.start_date ? fromKey(t.start_date) : end
-    for (let d = begin; d <= end && count < 1000; d = addDays(d, 1)) {
-      if (isSched(t, toKey(d))) count++
+  // Per-day video tracking: each planned day has its OWN minutes and only counts
+  // what you watch that same day. A new day always starts fresh.
+  const videoDay = (t, key) => {
+    const cur = vprog[t.video_id] || 0
+    if (t.only_date || !vdaysOk) {
+      return { need: t.video_minutes || 1, watched: Math.max(0, Math.floor((cur - (t.video_baseline_seconds || 0)) / 60)) }
     }
-    return Math.max(1, count) * per
+    const row = vdays[`${t.id}|${key}`]
+    const base = row && row.baseline != null ? row.baseline : (key === t.start_date ? (t.video_baseline_seconds || 0) : null)
+    const need = row?.minutes ?? t.video_minutes ?? 1
+    if (base === null || key > todayKey) return { need, watched: 0 }
+    const end = key === todayKey ? cur : (row ? row.seen : base)
+    return { need, watched: Math.max(0, Math.floor((end - base) / 60)) }
   }
   const statusOf = (t, key) => {
     if (t.worship_key) {
@@ -764,7 +885,8 @@ export default function DailyRoutine() {
       return (c[t.worship_key] || 0) >= (WTARGET[t.worship_key] || 1) ? 'done' : null
     }
     if (t.video_id) {
-      return watchedMin(t) >= videoNeed(t, key) ? 'done' : null
+      const v = videoDay(t, key)
+      return v.watched >= v.need ? 'done' : null
     }
     if (t.bt_hours) {
       return (shots[key] || 0) >= btNeeded(t.bt_hours) ? 'done' : null
@@ -868,6 +990,27 @@ export default function DailyRoutine() {
       if (f.id) {
         await updateTask(f.id, patch)
         setTasks((p) => p.map((t) => (t.id === f.id ? { ...t, ...patch } : t)))
+        // Per-day video rows: a replaced video starts clean; new minutes replace (never add to) the old ones.
+        if (vdaysOk) {
+          try {
+            if (orig && (orig.video_id !== videoId || !videoId || f.only_date)) {
+              await supabase.from('routine_video_days').delete().eq('task_id', String(f.id))
+              setVdays((p) => Object.fromEntries(Object.entries(p).filter(([k]) => !k.startsWith(`${f.id}|`))))
+            } else if (videoId && !f.only_date) {
+              if (f.day_minutes && f.day_date) {
+                // new minutes for ONE day only
+                const ex = vdays[`${f.id}|${f.day_date}`]
+                await saveVdayRow(f.id, f.day_date, { baseline: ex?.baseline ?? null, seen: ex?.seen ?? 0, minutes: Number(f.day_minutes) })
+              } else if (orig && Number(orig.video_minutes) !== Number(patch.video_minutes)) {
+                // new default minutes: replace today's number too
+                const ex = vdays[`${f.id}|${todayKey}`]
+                if (ex) await saveVdayRow(f.id, todayKey, { ...ex, minutes: Number(patch.video_minutes) })
+              }
+            }
+          } catch (e) {
+            console.error(e)
+          }
+        }
       } else {
         const row = await addTask(user.id, {
           ...patch,
@@ -880,7 +1023,7 @@ export default function DailyRoutine() {
         const d = fromKey(f.only_date)
         setSelectedDate(f.only_date)
         setViewMonth(new Date(d.getFullYear(), d.getMonth(), 1))
-        setWeekStart(mondayOf(d))
+        setWeekStart(weekStartOf(d))
       }
       setTaskModal(null)
       setError('')
@@ -896,6 +1039,7 @@ export default function DailyRoutine() {
     if (!window.confirm(`Delete "${f.title}"? Its history will be deleted too.`)) return
     try {
       await deleteTask(f.id)
+      supabase.from('routine_video_days').delete().eq('task_id', String(f.id)).then(() => {}, () => {})
       setTasks((p) => p.filter((t) => t.id !== f.id))
       setTaskModal(null)
     } catch (e) {
@@ -996,7 +1140,11 @@ export default function DailyRoutine() {
   // (e.g. you started the video from the middle). Shown total = manual + auto.
   const goalCur = (g) => {
     if (g.link_type === 'backtest') {
-      return Array.from({ length: 7 }, (_, i) => shots[toKey(addDays(fromKey(g.week_start), i))] || 0).reduce((a, b) => a + b, 0)
+      // weekly goal: its 7 days (Sat-Fri); monthly goal: every day of its month
+      const keys = g.kind === 'week'
+        ? Array.from({ length: 7 }, (_, i) => toKey(addDays(fromKey(goalWeekKey(g)), i)))
+        : monthDates(Number(goalMonthKey(g).slice(0, 4)), Number(goalMonthKey(g).slice(5, 7)) - 1)
+      return keys.reduce((a, k) => a + (shots[k] || 0), 0)
     }
     if (g.link_type === 'learning' && g.link_video_id) {
       return Math.max(0, Math.round((goalAuto(g) + (Number(g.current_value) || 0)) * 10) / 10)
@@ -1011,9 +1159,10 @@ export default function DailyRoutine() {
     setSavingGoal(true)
     try {
       const prevGoal = f.id ? goals.find((x) => x.id === f.id) : null
+      const linkedKind = f.kind === 'week' || f.kind === 'goal' // weekly or monthly goal
       let baseline = 0
       let currentToSave = f.current_value
-      if (f.kind === 'week' && f.link_type === 'learning' && f.link_video_id) {
+      if (linkedKind && f.link_type === 'learning' && f.link_video_id) {
         const sameVideo = !!prevGoal && f.link_video_id === prevGoal.link_video_id
         if (sameVideo) baseline = f.link_baseline_seconds || 0
         else baseline = (await freshProgress())[f.link_video_id] || 0
@@ -1021,12 +1170,15 @@ export default function DailyRoutine() {
         const auto = sameVideo ? (Number(f.auto_value) || 0) : 0
         currentToSave = Math.round(((Number(f.current_value) || 0) - auto) * 10) / 10
       }
+      const periodStart = f.kind === 'week'
+        ? (f.week_start ? goalWeekKey(f) : weekKey)
+        : `${(f.week_start ? String(f.week_start).slice(0, 7) : (f.id ? goalMonthKey(f) : `${vy}-${pad(vm + 1)}`))}-01`
       const patch = {
-        title: f.title, subtitle: f.subtitle, kind: f.kind, plan: f.plan,
+        title: f.title, subtitle: f.subtitle, kind: f.kind, plan: linkedKind ? f.plan : null,
         current_value: currentToSave, target_value: f.target_value, unit: f.unit || '',
-        week_start: f.kind === 'week' ? (f.week_start || weekKey) : null,
-        link_type: f.kind === 'week' ? (f.link_type || null) : null,
-        link_video_id: f.kind === 'week' && f.link_type === 'learning' ? (f.link_video_id || null) : null,
+        week_start: periodStart,
+        link_type: linkedKind ? (f.link_type || null) : null,
+        link_video_id: linkedKind && f.link_type === 'learning' ? (f.link_video_id || null) : null,
         link_baseline_seconds: baseline,
       }
       if (f.id) {
@@ -1063,7 +1215,7 @@ export default function DailyRoutine() {
     if (seeding) return
     setSeeding(true)
     try {
-      await seedStarter(user.id, todayKey, toKey(mondayOf(new Date())))
+      await seedStarter(user.id, todayKey, toKey(weekStartOf(new Date())))
       await loadStatic()
     } catch (e) {
       console.error(e)
@@ -1106,7 +1258,7 @@ export default function DailyRoutine() {
     return n
   })()
 
-  const realWeek = Array.from({ length: 7 }, (_, i) => toKey(addDays(mondayOf(new Date()), i)))
+  const realWeek = Array.from({ length: 7 }, (_, i) => toKey(addDays(weekStartOf(new Date()), i)))
   const weekFull = realWeek.filter(isFull).length
   const now = new Date()
   const curMonthToToday = monthDates(now.getFullYear(), now.getMonth()).filter((k) => k <= todayKey)
@@ -1189,9 +1341,11 @@ export default function DailyRoutine() {
     setViewMonth(new Date(w.getFullYear(), w.getMonth(), 1))
   }
 
-  const regularGoals = goals.filter((g) => g.kind === 'goal')
-  const weekGoals = goals.filter((g) => g.kind === 'week' && g.week_start === weekKey)
-  const shownGoals = showAllGoals ? regularGoals : regularGoals.slice(0, 4)
+  // Monthly goals = the old "Goals Progress" goals, now tied to the month shown in the calendar.
+  const viewMonthKey = `${vy}-${pad(vm + 1)}`
+  const monthGoals = goals.filter((g) => g.kind === 'goal' && goalMonthKey(g) === viewMonthKey)
+  const weekGoals = goals.filter((g) => g.kind === 'week' && goalWeekKey(g) === weekKey)
+  const shownGoals = showAllGoals ? monthGoals : monthGoals.slice(0, 4)
 
   if (!user) return null
 
@@ -1461,7 +1615,7 @@ export default function DailyRoutine() {
                       const state = taskState(t, selectedDate)
                       const done = state === 'done'
                       const locked = isFuture || isAuto(t)
-                      const need = t.video_id ? videoNeed(t, selectedDate) : 0
+                      const vd = t.video_id ? videoDay(t, selectedDate) : null
                       return (
                         <div key={t.id} className="group flex items-center gap-2.5 rounded-xl px-1.5 py-2 hover:bg-slate-50">
                           <button
@@ -1471,7 +1625,7 @@ export default function DailyRoutine() {
                             className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] border ${done ? 'border-emerald-500 bg-emerald-500 text-white' : 'border-slate-300 bg-white'} ${isFuture ? 'opacity-40' : ''}`}
                           >{done && <Check className="h-3 w-3" strokeWidth={3} />}</button>
                           <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${cat.circle}`}><cat.Icon className="h-4 w-4" /></span>
-                          <button onClick={() => setTaskModal(t)} className="min-w-0 flex-1 text-left">
+                          <button onClick={() => setTaskModal(t.video_id && !t.only_date ? { ...t, video_minutes: videoDay(t, selectedDate).need, _default_minutes: t.video_minutes } : t)} className="min-w-0 flex-1 text-left">
                             <p className={`flex items-center gap-1.5 truncate text-[12.5px] font-semibold ${done ? 'text-slate-500' : 'text-slate-900'}`}>
                               <span className="truncate">{t.title}</span>
                               {isAuto(t) && <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-indigo-50 px-1 py-px text-[9.5px] font-medium text-indigo-600"><Link2 className="h-2.5 w-2.5" />Auto</span>}
@@ -1479,7 +1633,7 @@ export default function DailyRoutine() {
                             <p className="text-[11px] text-slate-500">
                               {range12(t)}{t.only_date ? ' · one-time' : ''}
                               {t.worship_key === WORSHIP_ALL ? ' · needs Worship 10/10' : ''}
-                              {t.video_id ? ` · ${Math.min(watchedMin(t), need)}/${need} min watched` : ''}
+                              {vd ? ` · ${Math.min(vd.watched, vd.need)}/${vd.need} min watched` : ''}
                               {t.bt_hours ? ` · ${Math.min(shots[selectedDate] || 0, btNeeded(t.bt_hours))}/${btNeeded(t.bt_hours)} trades` : ''}
                             </p>
                           </button>
@@ -1581,7 +1735,7 @@ export default function DailyRoutine() {
                       <button onClick={() => setViewMonth(new Date(vy, vm + 1, 1))} className="rounded-md p-0.5 text-slate-500 hover:bg-slate-100"><ChevronRight className="h-4 w-4" /></button>
                     </div>
                     <button
-                      onClick={() => { setSelectedDate(todayKey); setViewMonth(new Date(now.getFullYear(), now.getMonth(), 1)); setWeekStart(mondayOf(new Date())) }}
+                      onClick={() => { setSelectedDate(todayKey); setViewMonth(new Date(now.getFullYear(), now.getMonth(), 1)); setWeekStart(weekStartOf(new Date())) }}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11.5px] font-medium text-blue-600 hover:bg-slate-50"
                     ><Plus className="h-3 w-3" /> Today</button>
                   </div>
@@ -1599,7 +1753,7 @@ export default function DailyRoutine() {
                             setSelectedDate(c.key)
                             const d = fromKey(c.key)
                             if (!c.inMonth) setViewMonth(new Date(d.getFullYear(), d.getMonth(), 1))
-                            setWeekStart(mondayOf(d))
+                            setWeekStart(weekStartOf(d))
                           }}
                           className="flex flex-col items-center justify-center py-0.5"
                         >
@@ -1734,31 +1888,41 @@ export default function DailyRoutine() {
 
               <Card className="p-5">
                 <CardTitle
-                  Icon={Target} title="Goals Progress"
+                  Icon={Target} title="Monthly Goals" sub={monthLabel}
                   right={
-                    <div className="flex items-center gap-2">
-                      <button onClick={() => setGoalModal({ title: '', subtitle: '', kind: 'goal', current_value: 0, target_value: 100, unit: '' })} className="rounded-md p-1 text-blue-600 hover:bg-blue-50"><Plus className="h-4 w-4" /></button>
-                      {regularGoals.length > 4 && (
-                        <button onClick={() => setShowAllGoals((v) => !v)} className="text-[11px] font-medium text-blue-600">{showAllGoals ? 'Show less' : 'View All'}</button>
-                      )}
+                    <div className="flex items-center gap-0.5">
+                      <button onClick={() => setViewMonth(new Date(vy, vm - 1, 1))} className="rounded-md p-1 text-slate-500 hover:bg-slate-100"><ChevronLeft className="h-4 w-4" /></button>
+                      <button onClick={() => setViewMonth(new Date(vy, vm + 1, 1))} className="rounded-md p-1 text-slate-500 hover:bg-slate-100"><ChevronRight className="h-4 w-4" /></button>
+                      <button
+                        onClick={() => setGoalModal({ title: '', subtitle: '', plan: '', kind: 'goal', current_value: 0, target_value: 100, unit: '', week_start: `${viewMonthKey}-01`, link_type: '', link_video_id: '' })}
+                        className="rounded-md p-1 text-blue-600 hover:bg-blue-50"
+                      ><Plus className="h-4 w-4" /></button>
                     </div>
                   }
                 />
                 <div className="mt-3 space-y-3.5">
-                  {shownGoals.length === 0 && <p className="py-3 text-center text-[12px] text-slate-400">No goals yet. Tap + to add one.</p>}
+                  {shownGoals.length === 0 && <p className="py-3 text-center text-[12px] text-slate-400">No goals for this month. Tap + to add one.</p>}
                   {shownGoals.map((g) => {
-                    const p = goalPct(g)
+                    const gv = goalView(g)
+                    const p = goalPct(gv)
                     return (
-                      <button key={g.id} onClick={() => setGoalModal(g)} className="block w-full text-left">
+                      <button key={g.id} onClick={() => setGoalModal(gv)} className="block w-full text-left">
                         <div className="flex items-center justify-between text-[12.5px]">
-                          <span className="font-semibold text-slate-900">{g.title}</span>
+                          <span className="flex items-center gap-1.5 font-semibold text-slate-900">
+                            {g.title}
+                            {g.link_type && <span className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 py-px text-[9.5px] font-medium text-indigo-600"><Link2 className="h-2.5 w-2.5" />Auto</span>}
+                          </span>
                           <span className="text-slate-500">{p}%</span>
                         </div>
-                        <p className="text-[11px] text-slate-500">{g.subtitle || `${g.current_value}/${g.target_value} ${g.unit}`}</p>
+                        <p className="truncate text-[11px] text-slate-500">{g.plan || g.subtitle || `${gv.current_value}/${g.target_value} ${g.unit}`}</p>
+                        {(g.plan || g.subtitle) && <p className="text-[10px] text-slate-400">{gv.current_value}/{g.target_value} {g.unit}</p>}
                         <div className="mt-1 h-1.5 rounded-full bg-slate-100"><div className="h-1.5 rounded-full transition-all duration-700" style={{ width: `${p}%`, background: g.color }} /></div>
                       </button>
                     )
                   })}
+                  {monthGoals.length > 4 && (
+                    <button onClick={() => setShowAllGoals((v) => !v)} className="text-[11px] font-medium text-blue-600">{showAllGoals ? 'Show less' : `View all ${monthGoals.length}`}</button>
+                  )}
                 </div>
               </Card>
 
@@ -1807,7 +1971,7 @@ export default function DailyRoutine() {
       </div>
 
       {taskModal && <TaskModal initial={taskModal} defaultDate={selectedDate} videos={videos} saving={savingTask} onSave={saveTask} onDelete={removeTask} onClose={() => setTaskModal(null)} />}
-      {goalModal && <GoalModal initial={goalModal} weekLabel={weekLabel} videos={videos} saving={savingGoal} onSave={saveGoal} onDelete={removeGoal} onClose={() => setGoalModal(null)} />}
+      {goalModal && <GoalModal initial={goalModal} weekLabel={weekLabel} monthLabel={monthLabel} videos={videos} saving={savingGoal} onSave={saveGoal} onDelete={removeGoal} onClose={() => setGoalModal(null)} />}
       {monthModal && <MonthModal label={monthLabel} total={monthB.total} byTask={monthByTask} byDay={monthByDay} onClose={() => setMonthModal(false)} />}
     </div>
   )

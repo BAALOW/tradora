@@ -397,7 +397,26 @@ function PeriodBreakdownCard({ trades }) {
           total: list.length,
           winRate: (wins / list.length) * 100,
           pips: computeTotalPips(list),
-          buckets: computePeriodBuckets(list, granularity),
+          // Inside each pair, every year is its own section (2025, 2026, ...)
+          // so a new year never gets mixed into the previous year's months.
+          // Trades are split by year BEFORE bucketing, so a week that crosses
+          // New Year is also split into two. Yearly view needs no year sections.
+          sections: (granularity === 'yearly'
+            ? [{ year: null, list }]
+            : [...new Set(list.map((t) => t.trade_date.slice(0, 4)))]
+                .sort()
+                .reverse()
+                .map((y) => ({ year: y, list: list.filter((t) => t.trade_date.startsWith(y)) }))
+          ).map((sec) => {
+            const w = sec.list.filter((t) => t.result === 'WIN').length
+            return {
+              year: sec.year,
+              total: sec.list.length,
+              winRate: sec.list.length ? (w / sec.list.length) * 100 : 0,
+              pips: computeTotalPips(sec.list),
+              buckets: computePeriodBuckets(sec.list, granularity),
+            }
+          }),
         }
       })
       .filter(Boolean)
@@ -454,8 +473,23 @@ function PeriodBreakdownCard({ trades }) {
                 </span>
               </div>
 
-              <div className="flex flex-col gap-2">
-                {g.buckets.map((b) => {
+              <div className="flex flex-col gap-4">
+                {g.sections.map((sec) => (
+                  <div key={sec.year ?? 'all'}>
+                    {sec.year && (
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold uppercase tracking-wide text-text-secondary">{sec.year}</span>
+                        <span className="flex items-center gap-3 text-[11px] text-text-muted">
+                          <span>{sec.total} trades</span>
+                          <span className="tabular-nums">{sec.winRate.toFixed(1)}%</span>
+                          <span className={`tabular-nums font-semibold ${sec.pips >= 0 ? 'text-success' : 'text-danger'}`}>
+                            {sec.pips >= 0 ? '+' : ''}{sec.pips.toFixed(1)} pips
+                          </span>
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex flex-col gap-2">
+                {sec.buckets.map((b) => {
                   const id = `${g.pair}|${b.key}`
                   const isOpen = expanded === id
                   return (
@@ -506,6 +540,9 @@ function PeriodBreakdownCard({ trades }) {
                     </div>
                   )
                 })}
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           ))}
@@ -888,9 +925,10 @@ function ScreenshotSlot({ label, required, error, dataUrl, onChange, onClear }) 
 // module level, so it survives closing the form and navigating between
 // pages, and resets only when the browser page is refreshed.
 let lastBacktestDate = null
+let lastBacktestDirection = null // remembers Long / Short too
 
 const makeEmptyBtForm = () => ({
-  strategy: '', pair: 'GBPUSD', direction: 'Long',
+  strategy: '', pair: 'GBPUSD', direction: lastBacktestDirection || 'Long',
   tradeDate: lastBacktestDate || localIso(new Date()),
   slPips: '', tpPips: '', result: 'WIN', notes: '',
 })
@@ -948,6 +986,7 @@ function LogBacktestForm({ open, onClose, onSubmit, submitting, trade }) {
     setForm((f) => ({ ...f, [key]: value }))
     // Remember the date the moment it is picked (new trades only).
     if (key === 'tradeDate' && !isEdit && value) lastBacktestDate = value
+    if (key === 'direction' && !isEdit && value) lastBacktestDirection = value
     clearError(key)
   }
 
@@ -995,7 +1034,10 @@ function LogBacktestForm({ open, onClose, onSubmit, submitting, trade }) {
     }
 
     // New trades only: remember this date for the next entry.
-    if (!isEdit) lastBacktestDate = form.tradeDate
+    if (!isEdit) {
+      lastBacktestDate = form.tradeDate
+      lastBacktestDirection = form.direction
+    }
 
     onSubmit({
       strategy: form.strategy.trim(),
