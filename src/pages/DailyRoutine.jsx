@@ -331,6 +331,8 @@ function TaskModal({ initial, defaultDate, videos, saving = false, onSave, onDel
     video_id: initial.video_id || '',
     video_minutes: initial.video_minutes || 30,
     default_minutes: initial._default_minutes ?? initial.video_minutes ?? 30,
+    day_need: initial.video_minutes ?? 30,
+    orig_day_need: initial.video_minutes ?? 30,
     scope: 'all',
     bt_hours: initial.bt_hours || 1,
   })
@@ -372,8 +374,8 @@ function TaskModal({ initial, defaultDate, videos, saving = false, onSave, onDel
       is_habit: once ? false : f.is_habit,
       worship_key: showWorship ? WORSHIP_ALL : null,
       video_id: hasVideo ? f.video_id : null,
-      video_minutes: hasVideo ? Number(dayOnly ? f.default_minutes : f.video_minutes) : null,
-      day_minutes: dayOnly ? Number(f.video_minutes) : null,
+      video_minutes: hasVideo ? Number(f.default_minutes) : null,
+      day_minutes: dayOnly && Number(f.day_need) !== Number(f.orig_day_need) ? Number(f.day_need) : null,
       day_date: dayOnly ? defaultDate : null,
       bt_hours: showBacktest ? Number(f.bt_hours) : null,
     })
@@ -418,7 +420,11 @@ function TaskModal({ initial, defaultDate, videos, saving = false, onSave, onDel
               {f.video_id && (
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-600">Minutes to watch {once ? '' : 'each day'}</label>
-                  <input type="number" min="1" className={input} value={f.video_minutes} onChange={(e) => setF({ ...f, video_minutes: e.target.value })} />
+                  <input
+                    type="number" min="1" className={input}
+                    value={(!once && !!f.id && f.scope === 'day') ? f.day_need : f.default_minutes}
+                    onChange={(e) => ((!once && !!f.id && f.scope === 'day') ? setF({ ...f, day_need: e.target.value }) : setF({ ...f, default_minutes: e.target.value, video_minutes: e.target.value }))}
+                  />
                   {!once && !!f.id && (
                     <div className="mt-2 flex gap-1.5">
                       {[['day', `Only ${shortDate(defaultDate)}`], ['all', 'All days']].map(([k, l]) => (
@@ -646,6 +652,10 @@ export default function DailyRoutine() {
   const [vdaysOk, setVdaysOk] = useState(true)
   const [vdaysReady, setVdaysReady] = useState(false)
   const syncingRef = useRef({})
+  const tasksRef = useRef([])
+  const vdaysRef = useRef({})
+  const pauseSyncRef = useRef(false) // true while a task is being saved, so the sync never fights the save
+  const [syncTick, setSyncTick] = useState(0)
   const [goals, setGoals] = useState([])
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState('')
@@ -757,9 +767,22 @@ export default function DailyRoutine() {
     setVdays((p) => ({ ...p, [`${taskId}|${dateKey}`]: row }))
   }
 
+  // "seen" only ever touches the seen column, so it can never overwrite the minutes you set.
+  const touchSeen = async (taskId, dateKey, seen) => {
+    const { error: vErr } = await supabase.from('routine_video_days').update({ seen_seconds: seen })
+      .eq('task_id', String(taskId)).eq('log_date', dateKey)
+    if (vErr) throw vErr
+    setVdays((p) => {
+      const k = `${taskId}|${dateKey}`
+      return p[k] ? { ...p, [k]: { ...p[k], seen: Math.max(p[k].seen, seen) } } : p
+    })
+  }
+
   // Today's starting point for each repeating video task, plus keeping "seen" fresh.
   useEffect(() => {
-    if (!user || !loaded || !vprogReady || !vdaysReady || !vdaysOk) return
+    tasksRef.current = tasks
+    vdaysRef.current = vdays
+    if (!user || !loaded || !vprogReady || !vdaysReady || !vdaysOk || pauseSyncRef.current) return
     const startToday = new Date(); startToday.setHours(0, 0, 0, 0)
     const yesterday = toKey(addDays(startToday, -1))
     tasks.forEach((t) => {
@@ -771,35 +794,39 @@ export default function DailyRoutine() {
       if (!needsBase && cur <= row.seen) return
       if (syncingRef.current[key]) return
       syncingRef.current[key] = true
-      let next
-      let finalizePrev = null
-      if (needsBase) {
-        let baseline
-        if (t.start_date === todayKey) {
-          baseline = t.video_baseline_seconds || 0
-        } else {
-          const upd = vupd[t.video_id]
-          let prev = null
-          Object.entries(vdays).forEach(([k, r]) => {
-            const [tid, d] = k.split('|')
-            if (tid === String(t.id) && d < todayKey && r.baseline != null && (!prev || d > prev.d)) prev = { d, r }
-          })
-          if (upd && new Date(upd) < startToday) {
-            baseline = cur // not watched today yet: exact starting point
-            if (prev && prev.d === yesterday && baseline > prev.r.seen) finalizePrev = { d: prev.d, row: { ...prev.r, seen: baseline } }
-          } else {
-            baseline = prev ? prev.r.seen : (t.video_baseline_seconds || 0)
-          }
-        }
-        baseline = Math.min(baseline, cur)
-        next = { baseline, seen: Math.max(cur, baseline), minutes: row?.minutes ?? t.video_minutes }
-      } else {
-        next = { ...row, seen: cur }
-      }
       ;(async () => {
         try {
-          await saveVdayRow(t.id, todayKey, next)
-          if (finalizePrev) await saveVdayRow(t.id, finalizePrev.d, finalizePrev.row)
+          if (!needsBase) {
+            await touchSeen(t.id, todayKey, cur)
+            return
+          }
+          let baseline
+          let finalizePrev = null
+          if (t.start_date === todayKey) {
+            baseline = t.video_baseline_seconds || 0
+          } else {
+            const upd = vupd[t.video_id]
+            let prev = null
+            Object.entries(vdays).forEach(([k, r]) => {
+              const [tid, d] = k.split('|')
+              if (tid === String(t.id) && d < todayKey && r.baseline != null && (!prev || d > prev.d)) prev = { d, r }
+            })
+            if (upd && new Date(upd) < startToday) {
+              baseline = cur // not watched today yet: exact starting point
+              if (prev && prev.d === yesterday && baseline > prev.r.seen) finalizePrev = { d: prev.d, seen: baseline }
+            } else {
+              baseline = prev ? prev.r.seen : (t.video_baseline_seconds || 0)
+            }
+          }
+          baseline = Math.min(baseline, cur)
+          // read the newest minutes right now (never an old copy)
+          const latestRow = vdaysRef.current[key]
+          const latestTask = tasksRef.current.find((x) => x.id === t.id) || t
+          await saveVdayRow(t.id, todayKey, {
+            baseline, seen: Math.max(cur, baseline),
+            minutes: latestRow?.minutes ?? latestTask.video_minutes,
+          })
+          if (finalizePrev) await touchSeen(t.id, finalizePrev.d, finalizePrev.seen)
         } catch (e) {
           console.error(e)
           setVdaysOk(false)
@@ -809,7 +836,7 @@ export default function DailyRoutine() {
       })()
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, loaded, tasks, vprog, vupd, vdays, vprogReady, vdaysReady, vdaysOk, todayKey])
+  }, [user, loaded, tasks, vprog, vupd, vdays, vprogReady, vdaysReady, vdaysOk, todayKey, syncTick])
 
   // Always read the CURRENT watch progress straight from the database before
   // a video task / goal is saved, so its starting point (baseline) is exact
@@ -875,6 +902,17 @@ export default function DailyRoutine() {
     const end = key === todayKey ? cur : (row ? row.seen : base)
     return { need, watched: Math.max(0, Math.floor((end - base) / 60)) }
   }
+  // First day this video task has real per-day tracking. Days before it keep the
+  // manual ticks you made before the video was attached (so history is never "lost").
+  const firstTracked = (t) => {
+    const pre = `${t.id}|`
+    let min = todayKey
+    Object.keys(vdays).forEach((k) => {
+      if (k.startsWith(pre) && vdays[k].baseline != null) { const d = k.slice(pre.length); if (d < min) min = d }
+    })
+    return min
+  }
+  const manualVideoDay = (t, key) => !!t.video_id && !t.only_date && vdaysOk && vdaysReady && key < firstTracked(t)
   const statusOf = (t, key) => {
     if (t.worship_key) {
       const c = worship[key]
@@ -884,6 +922,7 @@ export default function DailyRoutine() {
       }
       return (c[t.worship_key] || 0) >= (WTARGET[t.worship_key] || 1) ? 'done' : null
     }
+    if (manualVideoDay(t, key)) return logs[`${t.id}|${key}`] || null
     if (t.video_id) {
       const v = videoDay(t, key)
       return v.watched >= v.need ? 'done' : null
@@ -893,7 +932,7 @@ export default function DailyRoutine() {
     }
     return logs[`${t.id}|${key}`] || null
   }
-  const isAuto = (t) => !!t.worship_key || !!t.video_id || !!t.bt_hours
+  const isAuto = (t, key) => !!t.worship_key || !!t.bt_hours || (!!t.video_id && !(key && manualVideoDay(t, key)))
   const taskState = (t, key) => {
     const s = statusOf(t, key)
     if (s === 'done') return 'done'
@@ -938,7 +977,7 @@ export default function DailyRoutine() {
 
   /* ----- write logs (optimistic) ----- */
   const setStatus = async (task, key, status) => {
-    if (!user || isAuto(task)) return
+    if (!user || isAuto(task, key)) return
     const k = `${task.id}|${key}`
     const prev = logs[k]
     setLogs((p) => { const n = { ...p }; if (status) n[k] = status; else delete n[k]; return n })
@@ -969,6 +1008,7 @@ export default function DailyRoutine() {
   const saveTask = async (f) => {
     if (lockRef.current.task) return // already saving: ignore the extra click
     lockRef.current.task = true
+    pauseSyncRef.current = true
     setSavingTask(true)
     try {
       const orig = f.id ? tasks.find((t) => t.id === f.id) : null
@@ -1032,7 +1072,9 @@ export default function DailyRoutine() {
       setError('Could not save the task. Did you run the new SQL (bt_hours, video_id, video_minutes, video_baseline_seconds)? If you just added Tafsiir Quran, the category column may need to allow the new value "tafsir".')
     } finally {
       lockRef.current.task = false
+      pauseSyncRef.current = false
       setSavingTask(false)
+      setSyncTick((n) => n + 1)
     }
   }
   const removeTask = async (f) => {
@@ -1614,7 +1656,7 @@ export default function DailyRoutine() {
                       const cat = CATS[t.category] || CATS.other
                       const state = taskState(t, selectedDate)
                       const done = state === 'done'
-                      const locked = isFuture || isAuto(t)
+                      const locked = isFuture || isAuto(t, selectedDate)
                       const vd = t.video_id ? videoDay(t, selectedDate) : null
                       return (
                         <div key={t.id} className="group flex items-center gap-2.5 rounded-xl px-1.5 py-2 hover:bg-slate-50">
@@ -1689,15 +1731,15 @@ export default function DailyRoutine() {
                                 const scheduled = isSched(t, k)
                                 const st = statusOf(t, k)
                                 const future = k > todayKey
-                                const locked = future || isAuto(t)
+                                const locked = future || isAuto(t, k)
                                 if (!scheduled) return <td key={k}><span className="text-slate-300">–</span></td>
                                 return (
                                   <td key={k} className="py-1.5">
                                     <button
                                       disabled={locked}
                                       onClick={() => cycleHabit(t, k)}
-                                      title={isAuto(t) ? 'Automatic' : future ? 'Future day' : 'Click to change: done, partial, missed, clear'}
-                                      className={`mx-auto flex h-[22px] w-[22px] items-center justify-center rounded-full transition ${future ? 'opacity-40' : isAuto(t) ? '' : 'hover:scale-110'} ${
+                                      title={isAuto(t, k) ? 'Automatic' : future ? 'Future day' : 'Click to change: done, partial, missed, clear'}
+                                      className={`mx-auto flex h-[22px] w-[22px] items-center justify-center rounded-full transition ${future ? 'opacity-40' : isAuto(t, k) ? '' : 'hover:scale-110'} ${
                                         st === 'done' ? 'bg-emerald-500 text-white'
                                           : st === 'partial' ? 'bg-amber-400 text-white'
                                           : st === 'missed' ? 'bg-rose-500 text-white'
