@@ -17,6 +17,7 @@ import {
 } from '../services/routineService'
 import { fetchWorshipDays } from '../services/worshipService'
 import { supabase } from '../lib/supabaseClient'
+import { useToast } from '../components/ui/Toast'
 
 /* ---------- hero image: src/assets/Routine.(png|jpg|jpeg|webp|svg) ---------- */
 const routineImgs = import.meta.glob('../assets/[Rr]outine.*', { eager: true, import: 'default' })
@@ -98,6 +99,7 @@ const norm = (t) => ({
   video_baseline_seconds: t.video_baseline_seconds || 0,
   bt_hours: t.bt_hours ? Number(t.bt_hours) : null,
 })
+const fmtMin = (min) => { const m = Math.max(0, Math.round(min)); const h = Math.floor(m / 60); return h ? `${h}h ${m % 60}m` : `${m}m` }
 const pct = (a, b) => (b > 0 ? Math.round((a / b) * 100) : 0)
 const goalPct = (g) => Math.max(0, Math.min(100, Math.round((Number(g.current_value) / Number(g.target_value || 1)) * 100)))
 const isSched = (t, key) =>
@@ -322,7 +324,7 @@ function MonthModal({ label, total, byTask, byDay, onClose }) {
   )
 }
 
-function TaskModal({ initial, defaultDate, videos, saving = false, onSave, onDelete, onClose }) {
+function TaskModal({ initial, defaultDate, videos, videoInfo, saving = false, onSave, onDelete, onClose }) {
   const [f, setF] = useState({
     ...initial,
     mode: initial.only_date ? 'once' : 'repeat',
@@ -355,8 +357,16 @@ function TaskModal({ initial, defaultDate, videos, saving = false, onSave, onDel
     }))
   const pickVideo = (id) => {
     const v = videos.find((x) => x.id === id)
-    setF((p) => ({ ...p, video_id: id, title: id && v && !p.title.trim() ? `Watch: ${v.title}` : p.title }))
+    const info = id ? videoInfo(id) : null
+    setF((p) => {
+      let mins = Number(p.default_minutes) || 30
+      if (info && info.remainMin > 0 && mins > info.remainMin) mins = info.remainMin
+      return { ...p, video_id: id, default_minutes: mins, video_minutes: mins, day_need: mins, title: id && v && !p.title.trim() ? `Watch: ${v.title}` : p.title }
+    })
   }
+  const perDay = !once && !!f.id && f.scope === 'day'
+  const setMinutes = (val) => setF(perDay ? { ...f, day_need: val } : { ...f, default_minutes: val, video_minutes: val })
+  const vinfo = hasVideo ? videoInfo(f.video_id) : null
   const submit = () => {
     if (saving) return
     if (!f.title.trim()) return setErr('Write a task name.')
@@ -417,13 +427,27 @@ function TaskModal({ initial, defaultDate, videos, saving = false, onSave, onDel
                 <option value="">None (tick it manually)</option>
                 {videos.map((v) => <option key={v.id} value={v.id}>{v.title}</option>)}
               </select>
+              {vinfo && (
+                <div className="rounded-lg bg-white/70 px-3 py-2 text-[11.5px] text-slate-600 ring-1 ring-sky-100">
+                  {vinfo.lenMin > 0 ? (
+                    <>
+                      <p><b>Video length:</b> {fmtMin(vinfo.lenMin)} · <b>Watched:</b> {fmtMin(vinfo.watchedMin)} · <b>Left:</b> {fmtMin(vinfo.remainMin)}</p>
+                      {vinfo.remainMin > 0 ? (
+                        <button type="button" onClick={() => setMinutes(vinfo.remainMin)} className="mt-1 font-medium text-sky-700 underline">Use all that is left ({vinfo.remainMin} min)</button>
+                      ) : (
+                        <p className="mt-1 font-medium text-amber-700">This video is finished. Pick a new video.</p>
+                      )}
+                    </>
+                  ) : <p>Video length is not saved in Learning Hub (edit the video there to add it).</p>}
+                </div>
+              )}
               {f.video_id && (
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">Minutes to watch {once ? '' : 'each day'}</label>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Minutes to watch {once ? '' : (perDay ? `on ${shortDate(defaultDate)}` : 'on the first day')}</label>
                   <input
                     type="number" min="1" className={input}
-                    value={(!once && !!f.id && f.scope === 'day') ? f.day_need : f.default_minutes}
-                    onChange={(e) => ((!once && !!f.id && f.scope === 'day') ? setF({ ...f, day_need: e.target.value }) : setF({ ...f, default_minutes: e.target.value, video_minutes: e.target.value }))}
+                    value={perDay ? f.day_need : f.default_minutes}
+                    onChange={(e) => setMinutes(e.target.value)}
                   />
                   {!once && !!f.id && (
                     <div className="mt-2 flex gap-1.5">
@@ -438,7 +462,7 @@ function TaskModal({ initial, defaultDate, videos, saving = false, onSave, onDel
                   <p className="mt-1 text-[11px] text-slate-500">
                     {once
                       ? 'Done automatically when you watch this many minutes in Learning Hub after creating the task.'
-                      : 'Every planned day is separate: it needs its own minutes, counted only on that same day. A new day starts from zero, and changing the minutes replaces the old number (it is never added).'}
+                      : 'Every planned day is separate and counted only on that same day. The first day uses the minutes above; each next day automatically gets what is LEFT of the video (you can change any day). Changing minutes replaces the old number, it is never added. Once a day is done it stays done.'}
                   </p>
                 </div>
               )}
@@ -635,6 +659,10 @@ function GoalModal({ initial, weekLabel, monthLabel = '', videos = [], saving = 
 /* ---------- page ---------- */
 export default function DailyRoutine() {
   const { user } = useAuth()
+  const { showToast } = useToast()
+  const showToastRef = useRef(showToast)
+  showToastRef.current = showToast
+  const persistedRef = useRef({})
   const todayKey = useMemo(() => toKey(new Date()), [])
 
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -802,15 +830,15 @@ export default function DailyRoutine() {
           }
           let baseline
           let finalizePrev = null
+          let prev = null
+          Object.entries(vdays).forEach(([k, r]) => {
+            const [tid, d] = k.split('|')
+            if (tid === String(t.id) && d < todayKey && r.baseline != null && (!prev || d > prev.d)) prev = { d, r }
+          })
           if (t.start_date === todayKey) {
             baseline = t.video_baseline_seconds || 0
           } else {
             const upd = vupd[t.video_id]
-            let prev = null
-            Object.entries(vdays).forEach(([k, r]) => {
-              const [tid, d] = k.split('|')
-              if (tid === String(t.id) && d < todayKey && r.baseline != null && (!prev || d > prev.d)) prev = { d, r }
-            })
             if (upd && new Date(upd) < startToday) {
               baseline = cur // not watched today yet: exact starting point
               if (prev && prev.d === yesterday && baseline > prev.r.seen) finalizePrev = { d: prev.d, seen: baseline }
@@ -822,9 +850,15 @@ export default function DailyRoutine() {
           // read the newest minutes right now (never an old copy)
           const latestRow = vdaysRef.current[key]
           const latestTask = tasksRef.current.find((x) => x.id === t.id) || t
+          // New day: if you did not set minutes yourself, the day gets what is LEFT of the video.
+          let minutes = latestRow?.minutes ?? latestTask.video_minutes
+          if (latestRow?.minutes == null && prev) {
+            const rem = videoRemainMin(t.video_id, baseline)
+            if (rem != null && rem > 0) minutes = rem
+          }
           await saveVdayRow(t.id, todayKey, {
             baseline, seen: Math.max(cur, baseline),
-            minutes: latestRow?.minutes ?? latestTask.video_minutes,
+            minutes,
           })
           if (finalizePrev) await touchSeen(t.id, finalizePrev.d, finalizePrev.seen)
         } catch (e) {
@@ -836,7 +870,47 @@ export default function DailyRoutine() {
       })()
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, loaded, tasks, vprog, vupd, vdays, vprogReady, vdaysReady, vdaysOk, todayKey, syncTick])
+  }, [user, loaded, tasks, videos, vprog, vupd, vdays, vprogReady, vdaysReady, vdaysOk, todayKey, syncTick])
+
+  // A learning task that reached its minutes is SAVED as done, so it can never un-check itself later.
+  useEffect(() => {
+    if (!user || !loaded || !vprogReady || !vdaysReady) return
+    tasks.forEach((t) => {
+      if (!t.video_id) return
+      const keys = t.only_date ? (t.only_date <= todayKey ? [t.only_date] : []) : (isSched(t, todayKey) ? [todayKey] : [])
+      keys.forEach((key) => {
+        const lk = `${t.id}|${key}`
+        if (logs[lk] === 'done' || persistedRef.current[lk] || manualVideoDay(t, key)) return
+        const v = videoDay(t, key)
+        if (v.need > 0 && v.watched >= v.need) {
+          persistedRef.current[lk] = true
+          setLog(user.id, t.id, key, 'done')
+            .then(() => setLogs((p) => ({ ...p, [lk]: 'done' })))
+            .catch((e) => { console.error(e); persistedRef.current[lk] = false })
+        }
+      })
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, loaded, tasks, videos, vprog, vdays, logs, vprogReady, vdaysReady, vdaysOk, todayKey])
+
+  // Small notification when a task's video is finished (once per task + video).
+  useEffect(() => {
+    if (!loaded || !vprogReady) return
+    let seen = {}
+    try { seen = JSON.parse(localStorage.getItem('routine-video-finished') || '{}') } catch { /* ignore */ }
+    let changed = false
+    tasks.forEach((t) => {
+      if (!t.video_id || !videoFinished(t)) return
+      const nk = `${t.id}|${t.video_id}`
+      if (seen[nk]) return
+      seen[nk] = 1
+      changed = true
+      const title = videos.find((v) => v.id === t.video_id)?.title || 'Your video'
+      showToastRef.current({ type: 'success', title: 'Video finished', description: `"${title}" is complete. Add a new video to keep learning.` })
+    })
+    if (changed) { try { localStorage.setItem('routine-video-finished', JSON.stringify(seen)) } catch { /* ignore */ } }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, vprogReady, tasks, videos, vprog])
 
   // Always read the CURRENT watch progress straight from the database before
   // a video task / goal is saved, so its starting point (baseline) is exact
@@ -888,6 +962,21 @@ export default function DailyRoutine() {
 
   /* ----- derived helpers ----- */
   const scheduledOn = (key) => tasks.filter((t) => isSched(t, key))
+  // ----- video length helpers (from Learning Hub) -----
+  const videoLenSec = (videoId) => Number(videos.find((v) => v.id === videoId)?.duration_seconds) || 0
+  const videoRemainMin = (videoId, posSec) => {
+    const len = videoLenSec(videoId)
+    return len > 0 ? Math.max(0, Math.ceil((len - posSec) / 60)) : null
+  }
+  const videoFinished = (t) => {
+    const len = videoLenSec(t.video_id)
+    return len > 0 && (vprog[t.video_id] || 0) >= len - 30
+  }
+  const videoInfo = (videoId) => {
+    const len = videoLenSec(videoId)
+    const pos = vprog[videoId] || 0
+    return { lenMin: Math.ceil(len / 60), watchedMin: Math.floor(pos / 60), remainMin: len > 0 ? Math.max(0, Math.ceil((len - pos) / 60)) : null }
+  }
   // Per-day video tracking: each planned day has its OWN minutes and only counts
   // what you watch that same day. A new day always starts fresh.
   const videoDay = (t, key) => {
@@ -897,7 +986,17 @@ export default function DailyRoutine() {
     }
     const row = vdays[`${t.id}|${key}`]
     const base = row && row.baseline != null ? row.baseline : (key === t.start_date ? (t.video_baseline_seconds || 0) : null)
-    const need = row?.minutes ?? t.video_minutes ?? 1
+    let need = row?.minutes ?? t.video_minutes ?? 1
+    if (!row && key > todayKey && videoLenSec(t.video_id) > 0 && Object.keys(vdays).some((k) => k.startsWith(`${t.id}|`))) {
+      // future day preview: what will be left of the video after today's part
+      let remSec = videoLenSec(t.video_id) - cur
+      if (isSched(t, todayKey)) {
+        const td = videoDay(t, todayKey)
+        remSec -= Math.max(0, td.need - td.watched) * 60
+      }
+      const rem = Math.ceil(remSec / 60)
+      if (rem > 0) need = rem
+    }
     if (base === null || key > todayKey) return { need, watched: 0 }
     const end = key === todayKey ? cur : (row ? row.seen : base)
     return { need, watched: Math.max(0, Math.floor((end - base) / 60)) }
@@ -923,6 +1022,7 @@ export default function DailyRoutine() {
       return (c[t.worship_key] || 0) >= (WTARGET[t.worship_key] || 1) ? 'done' : null
     }
     if (manualVideoDay(t, key)) return logs[`${t.id}|${key}`] || null
+    if (t.video_id && logs[`${t.id}|${key}`] === 'done') return 'done' // once done, it stays done
     if (t.video_id) {
       const v = videoDay(t, key)
       return v.watched >= v.need ? 'done' : null
@@ -1671,6 +1771,7 @@ export default function DailyRoutine() {
                             <p className={`flex items-center gap-1.5 truncate text-[12.5px] font-semibold ${done ? 'text-slate-500' : 'text-slate-900'}`}>
                               <span className="truncate">{t.title}</span>
                               {isAuto(t) && <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-indigo-50 px-1 py-px text-[9.5px] font-medium text-indigo-600"><Link2 className="h-2.5 w-2.5" />Auto</span>}
+                              {t.video_id && videoFinished(t) && <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-50 px-1 py-px text-[9.5px] font-medium text-amber-700">Video finished · new video needed</span>}
                             </p>
                             <p className="text-[11px] text-slate-500">
                               {range12(t)}{t.only_date ? ' · one-time' : ''}
@@ -2012,7 +2113,7 @@ export default function DailyRoutine() {
         </main>
       </div>
 
-      {taskModal && <TaskModal initial={taskModal} defaultDate={selectedDate} videos={videos} saving={savingTask} onSave={saveTask} onDelete={removeTask} onClose={() => setTaskModal(null)} />}
+      {taskModal && <TaskModal initial={taskModal} defaultDate={selectedDate} videos={videos} videoInfo={videoInfo} saving={savingTask} onSave={saveTask} onDelete={removeTask} onClose={() => setTaskModal(null)} />}
       {goalModal && <GoalModal initial={goalModal} weekLabel={weekLabel} monthLabel={monthLabel} videos={videos} saving={savingGoal} onSave={saveGoal} onDelete={removeGoal} onClose={() => setGoalModal(null)} />}
       {monthModal && <MonthModal label={monthLabel} total={monthB.total} byTask={monthByTask} byDay={monthByDay} onClose={() => setMonthModal(false)} />}
     </div>
