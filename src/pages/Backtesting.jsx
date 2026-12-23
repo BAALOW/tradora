@@ -926,14 +926,16 @@ function ScreenshotSlot({ label, required, error, dataUrl, onChange, onClear }) 
 // pages, and resets only when the browser page is refreshed.
 let lastBacktestDate = null
 let lastBacktestDirection = null // remembers Long / Short too
+let lastBacktestPair = null // remembers the last chosen pair too
+const customPairs = [] // pairs typed in by the user (kept until page refresh)
 
 const makeEmptyBtForm = () => ({
-  strategy: '', pair: 'GBPUSD', direction: lastBacktestDirection || 'Long',
+  strategy: '', pair: lastBacktestPair || 'GBPUSD', direction: lastBacktestDirection || 'Long',
   tradeDate: lastBacktestDate || localIso(new Date()),
   slPips: '', tpPips: '', result: 'WIN', notes: '',
 })
 
-function LogBacktestForm({ open, onClose, onSubmit, submitting, trade }) {
+function LogBacktestForm({ open, onClose, onSubmit, submitting, trade, knownPairs = [] }) {
   const isEdit = !!trade
   const [form, setForm] = useState(makeEmptyBtForm)
   const [errors, setErrors] = useState({})
@@ -942,6 +944,7 @@ function LogBacktestForm({ open, onClose, onSubmit, submitting, trade }) {
   const [after, setAfter] = useState(null)
   const [beforeFileId, setBeforeFileId] = useState(null)
   const [afterFileId, setAfterFileId] = useState(null)
+  const [addingPair, setAddingPair] = useState(false)
   const formRef = useRef(null)
 
   useEffect(() => {
@@ -971,6 +974,7 @@ function LogBacktestForm({ open, onClose, onSubmit, submitting, trade }) {
       }
       setErrors({})
       setMissing([])
+      setAddingPair(false)
     }
   }, [open, trade])
 
@@ -990,6 +994,40 @@ function LogBacktestForm({ open, onClose, onSubmit, submitting, trade }) {
     clearError(key)
   }
 
+  // Pair list = default pairs + pairs already used in saved trades +
+  // pairs typed in during this session (+ the current value, e.g. when editing).
+  const pairOptions = useMemo(() => {
+    const all = [...new Set([
+      ...PAIR_OPTIONS.map((p) => p.value),
+      ...knownPairs,
+      ...customPairs,
+      addingPair ? null : form.pair,
+    ].filter(Boolean))]
+    return [
+      ...all.map((p) => ({ value: p, label: p })),
+      { value: '__new__', label: '+ Add another pair…' },
+    ]
+  }, [knownPairs, form.pair, addingPair])
+
+  const handlePairSelect = (e) => {
+    const v = e.target.value
+    if (v === '__new__') {
+      setAddingPair(true)
+      setForm((f) => ({ ...f, pair: '' }))
+    } else {
+      setAddingPair(false)
+      setForm((f) => ({ ...f, pair: v }))
+      if (!isEdit) lastBacktestPair = v
+    }
+    clearError('pair')
+  }
+
+  const handleNewPairChange = (e) => {
+    const v = e.target.value.toUpperCase().replace(/[^A-Z0-9/._-]/g, '')
+    setForm((f) => ({ ...f, pair: v }))
+    clearError('pair')
+  }
+
   const rr = useMemo(() => {
     const sl = Number(form.slPips)
     const tp = Number(form.tpPips)
@@ -1006,7 +1044,7 @@ function LogBacktestForm({ open, onClose, onSubmit, submitting, trade }) {
     }
 
     need('strategy', 'Strategy', isBlank(form.strategy))
-    need('pair', 'Pair', !form.pair, 'Select a pair.')
+    need('pair', 'Pair', !form.pair, addingPair ? 'Type the pair name.' : 'Select a pair.')
     need('direction', 'Trade Type', !form.direction, 'Select a trade type.')
     need('tradeDate', 'Date', !form.tradeDate, 'Pick a date.')
     need('slPips', 'SL (pips)', isBlank(form.slPips))
@@ -1034,7 +1072,9 @@ function LogBacktestForm({ open, onClose, onSubmit, submitting, trade }) {
     }
 
     // New trades only: remember this date for the next entry.
+    if (form.pair && !customPairs.includes(form.pair)) customPairs.push(form.pair)
     if (!isEdit) {
+      lastBacktestPair = form.pair
       lastBacktestDate = form.tradeDate
       lastBacktestDirection = form.direction
     }
@@ -1085,8 +1125,23 @@ function LogBacktestForm({ open, onClose, onSubmit, submitting, trade }) {
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Input label="Strategy *" placeholder="e.g. Liquidity Sweep + OB" value={form.strategy} error={errors.strategy} onChange={set('strategy')} />
-          <Select label="Pair *" value={form.pair} onChange={set('pair')} error={errors.pair} options={PAIR_OPTIONS} />
+          <Select
+            label="Pair *"
+            value={addingPair ? '__new__' : form.pair}
+            onChange={handlePairSelect}
+            error={addingPair ? undefined : errors.pair}
+            options={pairOptions}
+          />
         </div>
+        {addingPair && (
+          <Input
+            label="New pair name *"
+            placeholder="e.g. USDJPY, GBPJPY, NAS100"
+            value={form.pair}
+            error={errors.pair}
+            onChange={handleNewPairChange}
+          />
+        )}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Select label="Trade Type *" value={form.direction} onChange={set('direction')} error={errors.direction}
             options={[{ value: 'Long', label: 'Long' }, { value: 'Short', label: 'Short' }]} />
@@ -1404,7 +1459,7 @@ export default function Backtesting() {
         </main>
       </div>
 
-      <LogBacktestForm open={formOpen || !!editingTrade} trade={editingTrade} onClose={closeForm} onSubmit={handleSaveTrade} submitting={mutating} />
+      <LogBacktestForm open={formOpen || !!editingTrade} trade={editingTrade} knownPairs={pairs} onClose={closeForm} onSubmit={handleSaveTrade} submitting={mutating} />
       <BacktestDetailModal tradeId={viewingId} open={!!viewingId} onClose={() => setViewingId(null)} />
 
       <Modal
