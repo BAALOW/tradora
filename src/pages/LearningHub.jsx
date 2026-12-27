@@ -29,6 +29,20 @@ const uid = () => Math.random().toString(36).slice(2, 10)
 // Every block has its own id (stable React key), its own text color and its own background.
 const emptyNoteBlock = (type = 'paragraph') => ({ id: uid(), type, text: '', color: '', bg: '' })
 
+// Remembers the colors you used last (title, note background, and the text + background
+// of subtitles and paragraphs) so the next new note starts with the same look.
+const NOTE_STYLE_KEY = 'learning-hub-note-style-v1'
+function readNoteStyle() {
+  try { return JSON.parse(localStorage.getItem(NOTE_STYLE_KEY)) || {} } catch { return {} }
+}
+function writeNoteStyle(style) {
+  try { localStorage.setItem(NOTE_STYLE_KEY, JSON.stringify(style)) } catch { /* storage blocked: ignore */ }
+}
+const styledNoteBlock = (type = 'paragraph') => {
+  const st = readNoteStyle()[type] || {}
+  return { ...emptyNoteBlock(type), color: st.color || '', bg: st.bg || '' }
+}
+
 /* ---------------- Network helpers (retry + timeout + cache) ---------------- */
 
 const CACHE_KEY = 'learning-hub-cache-v1'
@@ -648,10 +662,11 @@ export default function LearningHub() {
       editingNoteIdRef.current = null
       setEditingNoteId(null)
       setNoteTitleText('')
-      setNoteTitleColor('#111827')
-      setNoteBlocks([emptyNoteBlock()])
+      const remembered = readNoteStyle()
+      setNoteTitleColor(remembered.titleColor || '#111827')
+      setNoteBlocks([styledNoteBlock('paragraph')])
       setNoteTextColor('#1F2937')
-      setNoteBgColor('#FFFFFF')
+      setNoteBgColor(remembered.bgColor || '#FFFFFF')
       setNoteImages([])
       setNoteImagesLoaded(true)
       setNoteImportant(false)
@@ -686,7 +701,7 @@ export default function LearningHub() {
     }
   }, [])
 
-  const addNoteBlock = (type) => setNoteBlocks((b) => [...b, emptyNoteBlock(type)])
+  const addNoteBlock = (type) => setNoteBlocks((b) => [...b, styledNoteBlock(type)])
   const updateNoteBlock = (id, patch) => setNoteBlocks((b) => b.map((blk) => (blk.id === id ? { ...blk, ...patch } : blk)))
   const removeNoteBlock = (id) => setNoteBlocks((b) => (b.length > 1 ? b.filter((blk) => blk.id !== id) : b))
   const handleNoteImageUpload = async (e) => {
@@ -727,6 +742,15 @@ export default function LearningHub() {
     try {
       const videoId = noteModal?.id || null
       const plainContent = cleanBlocks.map((b) => htmlToPlainText(b.text)).join('\n\n')
+      // Remember these colors for the next new note.
+      const lastOf = (type) => [...noteBlocks].reverse().find((b) => b.type === type)
+      const prevStyle = readNoteStyle()
+      const nextStyle = { ...prevStyle, titleColor: noteTitleColor, bgColor: noteBgColor }
+      ;['subtitle', 'paragraph'].forEach((type) => {
+        const b = lastOf(type)
+        if (b) nextStyle[type] = { color: b.color || '', bg: b.bg || '' }
+      })
+      writeNoteStyle(nextStyle)
       const storedBlocks = cleanBlocks.map(({ id, ...rest }) => rest) // eslint-disable-line no-unused-vars
       const payload = {
         video_id: videoId,
