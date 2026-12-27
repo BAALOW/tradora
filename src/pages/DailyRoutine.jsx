@@ -190,10 +190,12 @@ function deadlineInfo(video) {
 // so the duration field stays manually entered.
 async function fetchYoutubeOEmbed(url) {
   const videoId = getYoutubeId(url)
-  if (!videoId) return null
+  if (!videoId) return { error: 'invalid' }
   try {
     const res = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`)
-    if (!res.ok) return null
+    if (res.status === 401 || res.status === 403) return { error: 'restricted' }
+    if (res.status === 404) return { error: 'notfound' }
+    if (!res.ok) return { error: 'network' }
     const data = await res.json()
     return {
       title: data.title || '',
@@ -201,8 +203,21 @@ async function fetchYoutubeOEmbed(url) {
       thumbnail_url: data.thumbnail_url || `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
     }
   } catch {
-    return null
+    return { error: 'network' }
   }
+}
+const META_ERRORS = {
+  invalid: "This doesn't look like a YouTube video link. Paste the full video link (watch?v=..., youtu.be/..., /live/... or /shorts/...).",
+  restricted: 'YouTube does not share this video\'s info (it is private, members-only, age-restricted, or the owner turned off embedding). Type the title yourself. You can still save it, but it may not play inside the app.',
+  notfound: 'YouTube says this video was not found (deleted or wrong link). Check the link.',
+  network: 'Could not reach YouTube (connection or an ad-blocker). Check it, then click out of the link box again, or type the title yourself.',
+}
+const PLAYER_ERRORS = {
+  2: 'The video link looks invalid.',
+  5: 'The player had a problem. Try again.',
+  100: 'This video was not found or is private.',
+  101: 'The owner does not allow this video to play outside YouTube.',
+  150: 'The owner does not allow this video to play outside YouTube.',
 }
 
 // Loads the YouTube IFrame Player API once, globally.
@@ -303,6 +318,8 @@ export default function LearningHub() {
   const [videoForm, setVideoForm] = useState(emptyVideoForm)
   const [fetchingMeta, setFetchingMeta] = useState(false)
   const [metaFetched, setMetaFetched] = useState(false)
+  const [metaError, setMetaError] = useState('')
+  const [playerError, setPlayerError] = useState('')
   // Submit locks — stop a double click / double Enter from saving twice.
   const [savingVideo, setSavingVideo] = useState(false)
   const [savingNote, setSavingNote] = useState(false)
@@ -527,6 +544,7 @@ export default function LearningHub() {
       if (playerRef.current) { try { playerRef.current.destroy() } catch { /* no-op */ } playerRef.current = null }
     }
 
+    setPlayerError('')
     if (!activeVideo) { stopTracking(); return }
     const videoId = getYoutubeId(activeVideo.youtube_url)
     if (!videoId) return
@@ -546,6 +564,7 @@ export default function LearningHub() {
         videoId,
         playerVars: { rel: 0, origin: window.location.origin },
         events: {
+          onError: (e) => setPlayerError(PLAYER_ERRORS[e.data] || 'This video cannot be played here.'),
           onReady: () => {
             // Use the REAL length from YouTube, so minutes and progress are always correct.
             try {
@@ -777,12 +796,17 @@ export default function LearningHub() {
 
   const handleYoutubeUrlBlur = async () => {
     const url = videoForm.youtube_url.trim()
-    if (!url || !getYoutubeId(url)) return
+    if (!url) return
+    const id = getYoutubeId(url)
+    if (!id) { setMetaError(META_ERRORS.invalid); return }
+    setMetaError('')
     setFetchingMeta(true)
     const meta = await fetchYoutubeOEmbed(url)
     setFetchingMeta(false)
-    if (!meta) {
-      showToast({ type: 'error', title: 'Could not fetch video info', description: 'Check the YouTube link, or fill in the details manually.' })
+    if (!meta || meta.error) {
+      // Keep going: show the thumbnail anyway and let the title be typed by hand.
+      setVideoForm((f) => ({ ...f, thumbnail_url: f.thumbnail_url || `https://img.youtube.com/vi/${id}/hqdefault.jpg` }))
+      setMetaError(META_ERRORS[meta?.error] || META_ERRORS.network)
       return
     }
     setVideoForm((f) => ({
@@ -798,6 +822,7 @@ export default function LearningHub() {
     setEditingVideoId(null)
     setVideoForm(emptyVideoForm)
     setMetaFetched(false)
+    setMetaError('')
     setVideoModal(true)
   }
   const openEditVideoModal = (video) => {
@@ -816,6 +841,7 @@ export default function LearningHub() {
       deadline_date: video.deadline_date || '',
     })
     setMetaFetched(false)
+    setMetaError('')
     setVideoModal(true)
   }
   const closeVideoModal = () => {
@@ -823,6 +849,7 @@ export default function LearningHub() {
     setEditingVideoId(null)
     setVideoForm(emptyVideoForm)
     setMetaFetched(false)
+    setMetaError('')
   }
 
   const saveVideo = async (e) => {
@@ -953,9 +980,12 @@ export default function LearningHub() {
     {activeVideo && <Modal title={activeVideo.title} onClose={() => setActiveVideo(null)}>
       <div className="space-y-4">
         {getYoutubeId(activeVideo.youtube_url) ? (
+          <>
           <div className="aspect-video w-full overflow-hidden rounded-xl bg-slate-900">
             <div id={`yt-player-${activeVideo.id}`} className="h-full w-full" />
           </div>
+          {playerError && <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">{playerError} You can still use "Open on YouTube.com" below and tick "Mark Completed" yourself, but watch time cannot be tracked automatically for this video.</p>}
+          </>
         ) : (
           <>
             <Thumbnail video={activeVideo} large />
@@ -1140,7 +1170,7 @@ export default function LearningHub() {
               required
               type="url"
               value={videoForm.youtube_url}
-              onChange={(e) => { setVideoForm({ ...videoForm, youtube_url: e.target.value }); setMetaFetched(false) }}
+              onChange={(e) => { setVideoForm({ ...videoForm, youtube_url: e.target.value }); setMetaFetched(false); setMetaError('') }}
               onBlur={handleYoutubeUrlBlur}
               placeholder="https://www.youtube.com/watch?v=..."
               className="w-full rounded-lg border border-slate-200 px-3 py-2.5 pr-9 text-sm font-normal"
@@ -1150,6 +1180,7 @@ export default function LearningHub() {
           <span className="mt-1 block text-[10px] font-normal text-slate-400">
             {fetchingMeta ? 'Fetching title, channel and thumbnail from YouTube…' : metaFetched ? '✓ Title, channel and thumbnail filled in from the link — edit if needed.' : 'Paste the link and the details below fill in automatically.'}
           </span>
+          {metaError && <span className="mt-1 block rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-normal text-amber-800">{metaError}</span>}
         </label>
         {videoForm.thumbnail_url && (
           <img src={videoForm.thumbnail_url} alt="" className="aspect-video w-full rounded-lg border border-slate-200 object-cover" />
@@ -1210,9 +1241,12 @@ function Metric({ icon: Icon, label, value }) {
   return <div className="flex items-center gap-2 border-white/5 px-1 py-1 sm:border-r"><span className="text-blue-400"><Icon size={20} /></span><div><p className="text-[10px] text-blue-200">{label}</p><p className="text-sm font-bold text-white">{value}</p></div></div>
 }
 function Thumbnail({ video, small = false, large = false }) {
-  const src = thumbnailFor(video)
-  if (large) return <div className="relative aspect-video overflow-hidden rounded-xl bg-slate-900">{src ? <img src={src} alt="" className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center bg-gradient-to-br from-slate-950 to-blue-900 text-blue-200"><Video size={38} /></div>}</div>
-  return <div className={`${small ? 'h-12 w-[72px]' : 'aspect-video'} relative shrink-0 overflow-hidden rounded-lg bg-slate-900`}>{src ? <img src={src} alt="" className="h-full w-full object-cover" /> : <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-slate-950 to-blue-900 text-blue-300"><Video size={small ? 16 : 26} /></div>}{!small && <span className="absolute bottom-1 right-1 rounded bg-slate-950/90 px-1.5 py-0.5 text-[10px] text-white">{formatDuration(video.duration_seconds)}</span>}</div>
+  const rawSrc = thumbnailFor(video)
+  const [bad, setBad] = useState(false)
+  useEffect(() => { setBad(false) }, [rawSrc])
+  const src = bad ? '' : rawSrc
+  if (large) return <div className="relative aspect-video overflow-hidden rounded-xl bg-slate-900">{src ? <img src={src} alt="" onError={() => setBad(true)} className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center bg-gradient-to-br from-slate-950 to-blue-900 text-blue-200"><Video size={38} /></div>}</div>
+  return <div className={`${small ? 'h-12 w-[72px]' : 'aspect-video'} relative shrink-0 overflow-hidden rounded-lg bg-slate-900`}>{src ? <img src={src} alt="" onError={() => setBad(true)} className="h-full w-full object-cover" /> : <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-slate-950 to-blue-900 text-blue-300"><Video size={small ? 16 : 26} /></div>}{!small && <span className="absolute bottom-1 right-1 rounded bg-slate-950/90 px-1.5 py-0.5 text-[10px] text-white">{formatDuration(video.duration_seconds)}</span>}</div>
 }
 
 // Inline-styled 3-line clamp. Works on any Tailwind version (the
