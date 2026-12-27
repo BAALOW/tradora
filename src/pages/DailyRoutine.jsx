@@ -614,7 +614,7 @@ function GoalModal({ initial, weekLabel, monthLabel = '', videos = [], saving = 
               {f.link_type && (
                 <p className="text-[11px] text-slate-500">
                   {f.link_type === 'backtest'
-                    ? `Target = trades for the ${isWeek ? 'week' : 'month'}. "Current" updates by itself.`
+                    ? `Target = trades for the ${isWeek ? 'week' : 'month'}. Trades you log in Backtesting are added automatically. You can also type Current yourself (e.g. trades you did before or somewhere else).`
                     : 'Target = MINUTES you must watch (the video length is filled in for you). Minutes watched after you save are added automatically. You can also type Current yourself (e.g. you started from the middle of the video).'}
                 </p>
               )}
@@ -623,7 +623,7 @@ function GoalModal({ initial, weekLabel, monthLabel = '', videos = [], saving = 
           <div className="grid grid-cols-3 gap-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600">Current</label>
-              <input type="number" step="any" className={`${input} ${isLinked && f.link_type === 'backtest' ? 'bg-slate-50 text-slate-400' : ''}`} disabled={isLinked && f.link_type === 'backtest'} value={f.current_value} onChange={(e) => setF({ ...f, current_value: e.target.value })} />
+              <input type="number" step="any" className={input} value={f.current_value} onChange={(e) => setF({ ...f, current_value: e.target.value })} />
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600">{isLearning ? 'Target (min)' : 'Target'}</label>
@@ -1270,25 +1270,26 @@ export default function DailyRoutine() {
 
   // Learning goal = minutes watched since the goal was saved (one decimal),
   // measured in seconds so a few seconds never look like 100%.
-  // Auto part: minutes watched in Learning Hub since the goal was saved.
+  // Auto part: learning = minutes watched since the goal was saved;
+  // backtesting = trades logged in the goal's week (Sat-Fri) or month.
   const goalAuto = (g) => {
-    if (g.link_type === 'learning' && g.link_video_id) {
-      const secs = Math.max(0, (vprog[g.link_video_id] || 0) - (g.link_baseline_seconds || 0))
-      return Math.round((secs / 60) * 10) / 10
-    }
-    return 0
-  }
-  // For a learning goal, the stored `current_value` is a MANUAL amount you typed
-  // (e.g. you started the video from the middle). Shown total = manual + auto.
-  const goalCur = (g) => {
     if (g.link_type === 'backtest') {
-      // weekly goal: its 7 days (Sat-Fri); monthly goal: every day of its month
       const keys = g.kind === 'week'
         ? Array.from({ length: 7 }, (_, i) => toKey(addDays(fromKey(goalWeekKey(g)), i)))
         : monthDates(Number(goalMonthKey(g).slice(0, 4)), Number(goalMonthKey(g).slice(5, 7)) - 1)
       return keys.reduce((a, k) => a + (shots[k] || 0), 0)
     }
     if (g.link_type === 'learning' && g.link_video_id) {
+      const secs = Math.max(0, (vprog[g.link_video_id] || 0) - (g.link_baseline_seconds || 0))
+      return Math.round((secs / 60) * 10) / 10
+    }
+    return 0
+  }
+  // For linked goals the stored `current_value` is a MANUAL amount you typed
+  // (e.g. trades you did elsewhere, or a video you started from the middle).
+  // Shown total = manual + auto.
+  const goalCur = (g) => {
+    if (g.link_type === 'backtest' || (g.link_type === 'learning' && g.link_video_id)) {
       return Math.max(0, Math.round((goalAuto(g) + (Number(g.current_value) || 0)) * 10) / 10)
     }
     return Number(g.current_value) || 0
@@ -1311,6 +1312,10 @@ export default function DailyRoutine() {
         // What you typed is the TOTAL; keep only the manual part (total - auto).
         const auto = sameVideo ? (Number(f.auto_value) || 0) : 0
         currentToSave = Math.round(((Number(f.current_value) || 0) - auto) * 10) / 10
+      }
+      if (linkedKind && f.link_type === 'backtest') {
+        // What you typed is the TOTAL; keep only the manual part (total - trades counted automatically).
+        currentToSave = Math.round(((Number(f.current_value) || 0) - (Number(f.auto_value) || 0)) * 10) / 10
       }
       const periodStart = f.kind === 'week'
         ? (f.week_start ? goalWeekKey(f) : weekKey)
