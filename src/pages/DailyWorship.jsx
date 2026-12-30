@@ -313,7 +313,7 @@ export default function DailyWorship() {
   useEffect(() => {
     if (!user) return
     let off = false
-    fetchWorshipDays(user.id, `${vy - 1}-12-01`, `${vy + 1}-01-31`)
+    fetchWorshipDays(user.id, `${vy - 1}-01-01`, `${vy + 1}-01-31`)
       .then((rows) => {
         if (off) return
         const map = {}
@@ -389,8 +389,8 @@ export default function DailyWorship() {
   const streak = (() => {
     let n = 0
     let d = fromKey(todayKey)
-    if (!isFull(todayKey)) d = addDays(d, -1)
-    while (n < 3650 && isFull(toKey(d))) { n++; d = addDays(d, -1) }
+    if (doneCount(todayKey) === 0) d = addDays(d, -1)
+    while (n < 3650 && doneCount(toKey(d)) > 0) { n++; d = addDays(d, -1) }
     return n
   })()
 
