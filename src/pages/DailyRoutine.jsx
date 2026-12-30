@@ -548,6 +548,8 @@ function GoalModal({ initial, weekLabel, monthLabel = '', videos = [], saving = 
   const isWeek = f.kind === 'week'
   const isLinked = f.kind === 'week' || f.kind === 'goal' // weekly OR monthly goals can be linked
   const isLearning = isLinked && f.link_type === 'learning'
+  // Monthly goal: show the newest videos at the top of the list.
+  const videoList = isWeek ? videos : [...videos].sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
   const submit = () => {
     if (saving) return
     if (!f.title.trim()) return setErr('Write a goal name.')
@@ -608,7 +610,7 @@ function GoalModal({ initial, weekLabel, monthLabel = '', videos = [], saving = 
               {f.link_type === 'learning' && (
                 <select className={input} value={f.link_video_id || ''} onChange={(e) => pickVideo(e.target.value)}>
                   <option value="">Choose a video</option>
-                  {videos.map((v) => <option key={v.id} value={v.id}>{v.title}</option>)}
+                  {videoList.map((v) => <option key={v.id} value={v.id}>{v.title}</option>)}
                 </select>
               )}
               {f.link_type && (
@@ -1391,14 +1393,16 @@ export default function DailyRoutine() {
     other: selList.filter((t) => !t.is_priority && !t.is_habit).length,
   }
 
+  // Streak breaks only when EVERY task of a day was missed (at least one done/partial keeps it).
+  const keptStreak = (key) => { const s = dayStats(key); return s.done + s.partial > 0 }
   const streak = (() => {
     let n = 0
     let d = fromKey(todayKey)
-    if (!isFull(todayKey)) d = addDays(d, -1)
+    if (!keptStreak(todayKey)) d = addDays(d, -1)
     for (let i = 0; i < 120; i++) {
       const k = toKey(d)
       if (scheduledOn(k).length === 0) { d = addDays(d, -1); continue }
-      if (!isFull(k)) break
+      if (!keptStreak(k)) break
       n++
       d = addDays(d, -1)
     }
@@ -1490,7 +1494,14 @@ export default function DailyRoutine() {
 
   // Monthly goals = the old "Goals Progress" goals, now tied to the month shown in the calendar.
   const viewMonthKey = `${vy}-${pad(vm + 1)}`
-  const monthGoals = goals.filter((g) => g.kind === 'goal' && goalMonthKey(g) === viewMonthKey)
+  // Newest first: a goal counts as new when it, or its linked video, was added last.
+  const goalNewness = (g) => {
+    const v = g.link_type === 'learning' ? videos.find((x) => x.id === g.link_video_id) : null
+    return Math.max(Date.parse(g.created_at) || 0, Date.parse(v?.created_at) || 0)
+  }
+  const monthGoals = goals
+    .filter((g) => g.kind === 'goal' && goalMonthKey(g) === viewMonthKey)
+    .sort((a, b) => goalNewness(b) - goalNewness(a))
   const weekGoals = goals.filter((g) => g.kind === 'week' && goalWeekKey(g) === weekKey)
   const shownGoals = showAllGoals ? monthGoals : monthGoals.slice(0, 4)
 
